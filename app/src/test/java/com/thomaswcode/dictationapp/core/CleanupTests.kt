@@ -13,6 +13,7 @@ import com.thomaswcode.dictationapp.core.cleanup.Tone
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -158,6 +159,23 @@ class PromptBuilderTest {
     @Test
     fun noKeytermsSaysNone() = assertTrue(PromptBuilder.buildSystemPrompt(ctx()).contains("(none)"))
 
+    /**
+     * The golden copy of the prompt, word for word, shared with the Windows app's test: a change to the wording shows up
+     * here and must be made in both apps. To update it after a deliberate change, copy build/golden/system-prompt.txt
+     * over the resource.
+     */
+    @Test
+    fun promptMatchesTheGoldenCopy() {
+        val actual = PromptBuilder.buildSystemPrompt(
+            PromptContext(CleanupLevel.Medium, Tone.Formal, listOf("Kubernetes", "isoniazid"), "Gmail", "https://mail.google.com/", "This is an email.", pauseMarkers = true),
+        )
+        java.io.File("build/golden").mkdirs()
+        java.io.File("build/golden/system-prompt.txt").writeText(actual)
+        val golden = javaClass.getResource("/golden/system-prompt.txt")?.readText()
+        assertNotNull("golden/system-prompt.txt is missing from the test resources", golden)
+        assertEquals(golden!!.replace("\r\n", "\n"), actual)
+    }
+
     @Test
     fun everyLevelHasAnInstructionAndExample() {
         for (level in CleanupLevel.entries) {
@@ -216,5 +234,40 @@ class OutputValidatorTest {
     }
 
     @Test
-    fun shortInputsSkipRatioChecks() = assertTrue(OutputValidator.validate("hi", "Hello there, how are you doing today?").isValid)
+    fun shortInputsSkipRatioChecks() = assertTrue(OutputValidator.validate("hi there um", "Hi there, there.").isValid)
+
+    @Test
+    fun anAnswerToAShortInputIsStillCaughtByItsWords() =
+        assertFalse(OutputValidator.validate("hi", "Hello there, how are you doing today?").isValid)
+
+    // The shapes that reached History before 0.3.0, with made-up words: a refusal with a curly apostrophe, a refusal
+    // starting "I cannot", and an answer in the model's own words.
+    @Test
+    fun refusalsAndAnswersToADictatedPromptAreRejected() {
+        val prompt = "give me a list of the um the best ways to revise for an exam in two weeks"
+        for (output in listOf(
+            "I’m sorry, but I can’t help with that here.",
+            "I cannot generate specific questions without more context about the topic.",
+            "Sorry, I can't help with that.",
+            "Unfortunately that is outside what I can do.",
+            "Start with past papers, then make flashcards for every formula and review them daily.",
+        )) {
+            assertFalse(output, OutputValidator.validate(prompt, output).isValid)
+        }
+        assertTrue(OutputValidator.validate(prompt, "Give me a list of the best ways to revise for an exam in two weeks.").isValid)
+    }
+
+    @Test
+    fun anOpeningTheSpeakerSaidIsKept() {
+        assertTrue(OutputValidator.validate("sorry I'm late the train was delayed again", "Sorry I'm late, the train was delayed again.").isValid)
+        assertTrue(OutputValidator.validate("here is the plan for the trip on monday", "Here is the plan for the trip on Monday.").isValid)
+        // A banned opening is only the speaker's as a whole word: "measure" does not excuse "Sure".
+        assertFalse(OutputValidator.validate("measure the room twice before we buy it", "Sure! Measure the room twice before we buy it.").isValid)
+    }
+
+    @Test
+    fun wordOverlapComparesWordsNotSpellingOfApostrophes() {
+        assertEquals(1.0, OutputValidator.wordOverlap("we don't ship on tuesday", "We don’t ship on Tuesday.")!!, 0.0)
+        assertNull(OutputValidator.wordOverlap("anything at all", "Ok then."))
+    }
 }

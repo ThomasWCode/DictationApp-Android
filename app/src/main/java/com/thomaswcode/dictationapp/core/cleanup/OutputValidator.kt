@@ -12,6 +12,9 @@ object OutputValidator {
     const val MAX_LENGTH_RATIO = 2.5
     const val MIN_LENGTH_RATIO = 0.4
 
+    /** With the shorten button, a long rambling dictation may legitimately come back much shorter. */
+    const val MIN_LENGTH_RATIO_CONCISE = 0.15
+
     /**
      * Below this share of the output's words found in the transcript, the output is an answer or a refusal, not a
      * cleanup. Real cleanups keep at least 80% (328 of them on the phone, Medium); the answers and refusals that were
@@ -34,7 +37,7 @@ object OutputValidator {
     /** Chinese and Japanese characters, each counted as a word: those scripts have no spaces between words. */
     private val cjk = Regex("""([\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])""")
 
-    fun validate(rawInput: String, modelOutput: String?): ValidationResult {
+    fun validate(rawInput: String, modelOutput: String?, concise: Boolean = false): ValidationResult {
         if (modelOutput == null) {
             return ValidationResult(false, "", "empty")
         }
@@ -61,7 +64,7 @@ object OutputValidator {
             return ValidationResult(false, text, "too-long:" + String.format(Locale.ROOT, "%.2f", ratio))
         }
 
-        if (inputLen >= 20 && ratio < MIN_LENGTH_RATIO) {
+        if (inputLen >= 20 && ratio < (if (concise) MIN_LENGTH_RATIO_CONCISE else MIN_LENGTH_RATIO)) {
             return ValidationResult(false, text, "too-short:" + String.format(Locale.ROOT, "%.2f", ratio))
         }
 

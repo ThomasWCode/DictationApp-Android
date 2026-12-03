@@ -8,6 +8,8 @@ data class PromptContext(
     val url: String?,
     val appHint: String?,
     val pauseMarkers: Boolean = false,
+    /** Shorten (the bubble's →| button): replaces the cleanup level's instruction and the length rule. */
+    val concise: Boolean = false,
 )
 
 /** Pure. Builds the system prompt for the cleanup call. Same wording as the Windows app. */
@@ -45,7 +47,11 @@ object PromptBuilder {
         }
         append("4. Preserve the exact spelling and capitalisation of these terms if present: ")
         appendLine(if (ctx.keyterms.isEmpty()) "(none)" else ctx.keyterms.joinToString(", "))
-        append("5. Cleanup level: ").appendLine(levelInstruction(ctx.level))
+        if (ctx.concise) {
+            append("5. Shorten: ").appendLine(conciseInstruction(ctx.tone))
+        } else {
+            append("5. Cleanup level: ").appendLine(levelInstruction(ctx.level))
+        }
         append("6. Tone: ").appendLine(toneInstruction(ctx.tone))
         append("7. Context: the text is being typed into ").append(ctx.appName.ifBlank { "an unknown application" })
         if (!ctx.url.isNullOrBlank()) {
@@ -58,11 +64,47 @@ object PromptBuilder {
         }
 
         appendLine()
-        appendLine("Output length must stay within ±20% of the input word count except where disfluencies are removed.")
-        appendLine()
-        appendLine("Example:")
-        appendLine(example(ctx.level))
+        if (ctx.concise) {
+            appendLine("Make it as short as these rules allow, but never drop a detail.")
+            appendLine()
+            appendLine("Example:")
+            appendLine(conciseExample(ctx.tone))
+        } else {
+            appendLine("Output length must stay within ±20% of the input word count except where disfluencies are removed.")
+            appendLine()
+            appendLine("Example:")
+            appendLine(example(ctx.level))
+        }
     }
+
+    /**
+     * The shorten button: the speaker dictated something long and wants it as they would have written it. Every detail
+     * stays; spoken padding goes. Spoken set phrases become their lowercase abbreviations in every tone; clipped words
+     * ("eve") only in Casual, where they read naturally (a WhatsApp message, say).
+     */
+    fun conciseInstruction(tone: Tone): String = buildString {
+        append("The speaker wants this shorter than they said it, as they would have written it. Remove what comes from ")
+        append("speaking rather than writing: fillers, false starts, repetition, rambling lead-ins, asides and whole sections ")
+        append("that add nothing, and long-winded phrasing (\"I was just wondering if you might be able to\" -> \"could you\"). ")
+        append("Keep EVERY detail: every fact, name, number, date, time, place, request, question, reason and feeling the ")
+        append("speaker gave. Tighten their words; do not summarise in your own words, and add nothing. Write spoken set ")
+        append("phrases as their common abbreviations, always in lowercase, even at the start of a sentence (\"oh my god\" -> ")
+        append("\"omg\", \"by the way\" -> \"btw\", \"to be honest\" -> \"tbh\", \"I don't know\" -> \"idk\").")
+        if (tone == Tone.Casual) {
+            append(" Casual: informal clipped words are fine too (\"evening\" -> \"eve\", \"tomorrow\" -> \"tmrw\", \"probably\" -> \"prob\").")
+        } else {
+            append(" Do not clip ordinary words (keep \"evening\", \"tomorrow\").")
+        }
+    }
+
+    private fun conciseExample(tone: Tone): String =
+        "Input: oh my god so I was thinking um you know about the thing on saturday evening and I was just wondering if " +
+            "you might be able to bring the speakers because ours are broken and the party starts at eight\n" +
+            if (tone == Tone.Casual) {
+                "Output: omg, could you bring the speakers on Saturday eve? Ours are broken and the party starts at 8."
+            } else {
+                "Output: omg, could you bring the speakers on Saturday evening? Ours are broken and the party starts at 8."
+            }
 
     fun levelInstruction(level: CleanupLevel): String = when (level) {
         CleanupLevel.None -> "Do not change wording; apply only the tone rules and formatting commands."

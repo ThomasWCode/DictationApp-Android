@@ -520,6 +520,25 @@ class DictationOrchestratorTest {
     }
 
     @Test
+    fun theShortenButtonFinishesWithAShorteningCleanupEvenAtLevelNone() {
+        settings.update { it.copy(appRules = emptyList(), defaultCleanupLevel = CleanupLevel.None) }
+        start()
+        orchestrator.press()
+        orchestrator.enterHandsFree()
+        transcriber.completeConnect()
+        waitForState(DictationState.Recording)
+        capture.emit(1)
+        transcriber.raiseTurn(0, "A long message.", true, true)
+        orchestrator.releaseShortened()
+        waitForIdleSession()
+        val request = post.requests.single()
+        assertTrue(request.concise)
+        assertEquals(CleanupLevel.Medium, request.level)
+        assertEquals("A LONG MESSAGE.", inserter.inserted.single().first)
+        assertTrue(history.records.single().shortened)
+    }
+
+    @Test
     fun tapStartsHandsFreeAndReleaseStopsIt() {
         start()
         orchestrator.press()
@@ -1330,6 +1349,21 @@ class DictationOrchestratorTest {
         assertTrue(notifier.toasts.any { it.first == "Saved dictation transcribed" })
         assertNull(history.records.single().audioPath)
         assertFalse(wav.exists())
+    }
+
+    @Test
+    fun aRetryOfAShortenedDictationShortensItAgain() {
+        val wav = File(tmp.root, "short.wav").also { f -> WavFileSink(f.path).apply { write(ByteArray(AudioFrame.FRAME_BYTES * 4) { 3 }); complete() } }
+        transcriberFactory = { FakeTranscriber(autoConnect = true, autoTurnText = "Saved words.") }
+        replayPath = wav.path
+        start()
+        val id = runBlocking {
+            history.insert(DictationRecord(createdAt = System.currentTimeMillis(), updatedAt = 1, status = RecordStatus.Failed, audioPath = wav.path, level = CleanupLevel.None, shortened = true))
+        }
+        assertEquals(RetryResult.Done, runBlocking { orchestrator.retryAutomatically(id, lastAttempt = false) })
+        val request = post.requests.single()
+        assertTrue(request.concise)
+        assertEquals(CleanupLevel.Medium, request.level)
     }
 
     @Test

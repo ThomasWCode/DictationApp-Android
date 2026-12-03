@@ -135,7 +135,7 @@ class LlmPostProcessor(
         ) marked else rawTranscript
         val pauseMarkers = input !== rawTranscript
         val systemPrompt = PromptBuilder.buildSystemPrompt(
-            PromptContext(request.level, request.tone, request.keyterms, request.appName, request.url, request.appHint, pauseMarkers),
+            PromptContext(request.level, request.tone, request.keyterms, request.appName, request.url, request.appHint, pauseMarkers, request.concise),
         )
         val started = System.nanoTime()
         val attempts = mutableListOf<String>() // one reason per failed attempt: the trail kept when every model fails
@@ -165,7 +165,7 @@ class LlmPostProcessor(
                         }
 
                         // Markers removed first, so the checks see exactly the text that would be inserted.
-                        val validation = OutputValidator.validate(rawTranscript, if (pauseMarkers) TranscriptAssembler.removePauseMarkers(parsed.content) else parsed.content)
+                        val validation = OutputValidator.validate(rawTranscript, if (pauseMarkers) TranscriptAssembler.removePauseMarkers(parsed.content) else parsed.content, request.concise)
                         if (!validation.isValid) {
                             attempts.add("$model:invalid-${validation.reason}")
                             // Reason and size only: log files outlive the history retention, so no dictated text.

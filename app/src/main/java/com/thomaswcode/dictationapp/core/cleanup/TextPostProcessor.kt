@@ -10,6 +10,8 @@ data class PostProcessRequest(
     val modelOverride: String? = null,
     /** The transcript with pauses marked (TranscriptAssembler.pauseMarkedText), sent to the LLM instead when set. */
     val pauseMarkedTranscript: String? = null,
+    /** Finished with the bubble's shorten button: cut what speaking added, keep every detail (PromptBuilder.conciseInstruction). */
+    val concise: Boolean = false,
 )
 
 data class PostProcessResult(
@@ -52,7 +54,7 @@ class PostProcessorRouter(
     private val llm: TextPostProcessor,
 ) : TextPostProcessor {
     override suspend fun process(rawTranscript: String, request: PostProcessRequest): PostProcessResult =
-        if (needsLlm(request.level, request.tone)) {
+        if (needsLlm(request.level, request.tone) || request.concise) {
             llm.process(rawTranscript, request)
         } else {
             passthrough.process(rawTranscript, request)

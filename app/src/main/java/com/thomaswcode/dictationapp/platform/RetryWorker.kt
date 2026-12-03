@@ -1,10 +1,15 @@
 package com.thomaswcode.dictationapp.platform
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ServiceInfo
+import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -12,9 +17,6 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.thomaswcode.dictationapp.DictationApp
 import com.thomaswcode.dictationapp.core.session.RetryResult
-import kotlinx.coroutines.async
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 
 /**
@@ -29,27 +31,41 @@ class RetryWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         if (recordId < 0) return Result.failure()
         val graph = (applicationContext as DictationApp).graph
         val last = runAttemptCount + 1 >= MAX_ATTEMPTS
-        // A retry streams the recording at real time, and WorkManager stops a job after ten minutes: it runs in the
-        // app's own scope (kept alive by the accessibility service), and a long one finishes there after this job ends,
-        // scheduling itself again if it has to try later.
-        val retry = graph.scope.async { graph.orchestrator.retryAutomatically(recordId, last) }
-        val result = withTimeoutOrNull(JOB_BUDGET_MS) { retry.await() }
-        if (result == null) {
-            graph.logger.info("Automatic retry of record $recordId goes on past the job's time limit")
-            graph.scope.launch { if (retry.await() == RetryResult.TryLater && !last) schedule(applicationContext, recordId) }
-            return Result.success()
+        // A retry streams the recording at real time, and WorkManager stops an ordinary job after ten minutes: as a
+        // foreground job (a quiet notification) it may run as long as the recording. Should Android refuse that from the
+        // background, the job runs as an ordinary one; stopped at the limit, WorkManager runs it again later, its attempt
+        // count kept, and the record stays Failed until a retry finishes.
+        try {
+            setForeground(foregroundInfo())
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            graph.logger.info("Automatic retry of record $recordId runs as an ordinary job: ${e.javaClass.simpleName}")
         }
 
+        val result = graph.orchestrator.retryAutomatically(recordId, last)
         graph.logger.info("Automatic retry of record $recordId (attempt ${runAttemptCount + 1}): $result")
         return if (result == RetryResult.TryLater && !last) Result.retry() else Result.success()
     }
 
+    override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo()
+
+    private fun foregroundInfo(): ForegroundInfo {
+        val manager = applicationContext.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Saved dictations", NotificationManager.IMPORTANCE_LOW))
+        val notification = NotificationCompat.Builder(applicationContext, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle("Transcribing a saved dictation")
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+        return ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+
     companion object {
+        private const val CHANNEL = "saved-dictations"
+        private const val NOTIFICATION_ID = 4101
         private const val KEY_RECORD = "record"
         const val MAX_ATTEMPTS = 8
-
-        /** Under WorkManager's ten-minute limit for a job. */
-        private const val JOB_BUDGET_MS = 9 * 60_000L
 
         /** One job per dictation, waiting for a network connection. */
         fun schedule(context: Context, recordId: Long) {

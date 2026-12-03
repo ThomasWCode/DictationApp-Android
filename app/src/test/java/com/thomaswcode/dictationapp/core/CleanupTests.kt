@@ -280,6 +280,14 @@ class OutputValidatorTest {
     }
 
     @Test
+    fun shortenedAbbreviationsCountAsTheSpeakersWords() {
+        val raw = "Oh my god, I don't know about tomorrow evening."
+        assertFalse(OutputValidator.validate(raw, "omg, idk about tmrw eve.").isValid)
+        assertTrue(OutputValidator.validate(raw, "omg, idk about tmrw eve.", concise = true).isValid)
+        assertFalse(OutputValidator.validate(raw, "Sure, I can help you plan tomorrow evening.", concise = true).isValid)
+    }
+
+    @Test
     fun anAnswerToAShortInputIsStillCaughtByItsWords() =
         assertFalse(OutputValidator.validate("hi", "Hello there, how are you doing today?").isValid)
 

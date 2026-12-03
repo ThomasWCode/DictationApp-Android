@@ -2,7 +2,7 @@
 
 Wispr Flow–style dictation for Android, ported from the [Windows DictationApp](https://github.com/ThomasWCode/DictationApp).
 Tap into any text field and a small floating bubble appears at the edge of the screen, just above the keyboard. Tap
-it (or hold it) and speak: your words are transcribed by AssemblyAI, cleaned up by Groq, and typed into the field.
+it (or hold it) and speak: your words are transcribed by AssemblyAI, cleaned up by Claude, and typed into the field.
 
 - **The bubble**: a small circle that follows the keyboard, adjustable in size (50–160%) and idle opacity
   (20–100%). There is no full floating window on Android, only the bubble.
@@ -13,7 +13,7 @@ it (or hold it) and speak: your words are transcribed by AssemblyAI, cleaned up 
   - Red while listening, breathing blue while finishing, grey when offline, an amber ring when cleanup was skipped.
   - Hidden in password, PIN, number and phone fields, and in any app you list.
 - **Same pipeline and settings as Windows**: AssemblyAI Universal-3.5 Pro streaming with the personal dictionary
-  as key terms; Groq cleanup (None/Light/Medium/High) and tone (Neutral/Formal/Casual) with the same prompt, fallback
+  as key terms; Claude Haiku 5.5 cleanup (None/Light/Medium/High) and tone (Neutral/Formal/Casual) with the same prompt, fallback
   chain and output validation; optional app rules per app package or website (none by default: every app follows your defaults until you
   add it, e.g. Gmail formal or WhatsApp casual).
 - **History**: searchable, with audio playback, Copy, Insert, Retry (failed dictations), Undo AI edit, Delete,
@@ -32,7 +32,7 @@ The app is built as a debug APK and is not signed for the Play Store.
    ```
    Copying the APK to the phone and opening it also works (allow "Install unknown apps" for your file manager).
 2. Open **DictationApp**. The Home screen lists what is left to set up:
-   - **AssemblyAI key** (Settings › API & models). **Groq key** is optional but needed for cleanup and tone.
+   - **AssemblyAI key** (Settings › API & models). **Anthropic key** is optional but needed for cleanup and tone.
    - **Microphone**: tap Allow.
    - **Bubble (accessibility service)**: tap Turn on, choose **DictationApp bubble** and switch it on.
      If the APK was installed from a file (not with adb), Android 13+ blocks this as a *restricted setting*:
@@ -79,8 +79,10 @@ The debug build has an adb-only receiver (guarded by the `DUMP` permission, whic
 
 ```powershell
 $pkg = "com.thomaswcode.dictationapp"
-# Store keys without typing them on the phone
-adb shell am broadcast -n $pkg/.debug.DebugReceiver -a $pkg.debug.SET_KEYS --es assemblyai $env:ASSEMBLYAI_API_KEY --es groq $env:GROQ_API_KEY
+# Store keys without typing them on the phone: write them to the app's private files (never on the command line),
+# then the app encrypts them into its settings and deletes the file
+"{`"assemblyai`":`"$env:ASSEMBLYAI_API_KEY`",`"anthropic`":`"$env:ANTHROPIC_API_KEY`"}" | adb shell run-as $pkg sh -c 'cat > files/keys.json'
+adb shell am broadcast -n $pkg/.debug.DebugReceiver -a $pkg.debug.SET_KEYS --ez file true
 # Push a 16-bit WAV the app can read
 adb push sample.wav /sdcard/Android/data/$pkg/files/sample.wav
 # Stream it and log every turn (see Settings › About › Share today's log, or logcat -s DictationApp)

@@ -47,11 +47,12 @@ turn → Terminate, capped at 2.5 s).
 
 ## Cleanup, tone, app rules, dictionary
 
-Identical to Windows (see the Windows `docs/features.md`): Groq's OpenAI-compatible API with the same system
-prompt, levels None/Light/Medium/High, tones Neutral/Formal/Casual, the regex pass for spoken commands and lists,
-the `openai/gpt-oss-120b` → `qwen/qwen3.8-27b` → `openai/gpt-oss-20b` free-tier chain (4 s per model, 8 s total;
-per model Groq's free tier allows 30 requests a minute, 1,000 a day, 8,000 tokens a minute and 200,000 tokens a
-day, and a 429 moves to the next model), and output validation with raw-text fallback. A reply cut short by the token limit is never inserted, a model the
+Identical to Windows (see the Windows `docs/features.md`): Anthropic's Messages API through the official Java SDK
+(Claude Haiku 5.5, thinking off, effort low) with the same system prompt and the transcript in `<transcript>` tags,
+levels None/Light/Medium/High, tones Neutral/Formal/Casual, the regex pass for spoken commands and lists, an
+editable model chain (4 s per model, 8 s total; a 429 or a 529 overload moves to the next model), and output
+validation with raw-text fallback, including the check that rejects a reply to a dictated prompt (under half its
+words from the transcript, or a refusal opening the speaker did not say). A reply cut short by the token limit or refused is never inserted, a model the
 key may not use (403) moves on to the next, and a settings problem is shown once per run. Test keys tries every
 model of the chain.
 
@@ -93,7 +94,7 @@ and hourly and sweeps orphaned WAVs.
 ## Settings
 
 Bubble · Style (default tone and level) · Dictionary · App rules · API & models (Keystore-encrypted AssemblyAI and
-Groq keys, Test keys, speech model, cleanup endpoint/model/fallbacks) · Audio (input device: the phone's own
+Anthropic keys, Test keys, speech model, cleanup endpoint/model/fallbacks) · Audio (input device: the phone's own
 microphone by default, even while a headset is connected; a chosen wired, USB or Bluetooth headset; a chosen
 Bluetooth headset is switched to its call microphone, with the phone's recording until that is up; a live level
 test that says which microphone is recording) · General (insertion method, dictation limit, language codes, saved

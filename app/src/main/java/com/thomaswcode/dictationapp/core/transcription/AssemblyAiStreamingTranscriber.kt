@@ -34,6 +34,9 @@ class AssemblyAiStreamingTranscriber(
 
     @Volatile private var endOfTurn: CompletableDeferred<Boolean>? = null
 
+    /** Formatted turns were asked for: an unformatted closing turn is followed by its formatted version. */
+    @Volatile private var formatTurns = true
+
     @Volatile private var hasOpenTurn = false
 
     @Volatile private var closing = false
@@ -59,6 +62,7 @@ class AssemblyAiStreamingTranscriber(
 
     override suspend fun connect(options: SessionOptions): BeginMessage {
         val key = keys.assemblyAiKey() ?: throw IllegalStateException("No AssemblyAI API key is configured.")
+        formatTurns = options.formatTurns
         val request = Request.Builder()
             .url(endpoint + options.buildQueryString())
             .header("Authorization", key)
@@ -173,8 +177,10 @@ class AssemblyAiStreamingTranscriber(
             is TurnMessage -> {
                 logger.debug("Turn ${msg.turnOrder} eot=${msg.endOfTurn} fmt=${msg.turnIsFormatted} chars=${msg.bestText.length}")
                 hasOpenTurn = !msg.endOfTurn
-                if (msg.endOfTurn) endOfTurn?.complete(true)
+                // The turn reaches the transcript first: whoever waits for the closing turn then reads it whole. With
+                // formatted turns, the closing turn counts in its formatted form, which follows the unformatted one.
                 onTurn?.invoke(msg)
+                if (msg.endOfTurn && (msg.turnIsFormatted || !formatTurns)) endOfTurn?.complete(true)
             }
             is TerminationMessage -> {
                 logger.info("Session ended: audio ${msg.audioDurationSeconds}s, session ${msg.sessionDurationSeconds}s")

@@ -411,8 +411,6 @@ class DictationOrchestrator(
             record.level = s.level
             val keyterms = KeytermsSelector.select(settings.dictionary)
             val request = PostProcessRequest(s.level, s.tone, keyterms, s.context.appName, s.context.url, s.rule.hint, pauseMarkedTranscript = s.assembler.pauseMarkedText)
-            // The focused field is looked up again while the model works (a lookup usually takes a fraction of a second).
-            val fieldNow = jobs.async { captureWithin(jobs) }
             val result = postProcessor.process(rawText, request)
             s.mark("cleanup")
             reportCleanupProblem(result.configurationProblem, result.applied)
@@ -425,7 +423,7 @@ class DictationOrchestrator(
             // 7. Inserting. Re-check the focused field; if focus moved to another field, insert there but keep
             // the tone chosen at the start. If focus went nowhere, the original field is tried.
             publishSession(s, DictationState.Inserting, "Inserting")
-            val current = fieldNow.await()
+            val current = captureWithin(jobs)
             val target = if (current.isEditable) current else s.context
             // Tone and cleanup stay as chosen at the start, but how the text goes in depends on where it lands:
             // finishing in Gmail after starting in a plain editor must use Gmail's rule (e.g. Paste). An address that
@@ -1010,7 +1008,7 @@ class DictationOrchestrator(
         record.status = RecordStatus.CopiedOnly
         record.failureReason = if (result.applied) null else result.failureReason
         record.updatedAt = clock()
-        record.costEstimate = (record.costEstimate ?: 0.0) + CostEstimator.llmCost(result.model, result.promptTokens, result.completionTokens)
+        record.costEstimate = (record.costEstimate ?: 0.0) + CostEstimator.llmCost(result.model, result.promptTokens, result.completionTokens, result.cacheReadTokens, result.cacheWriteTokens)
         // The recording was kept only so it could be transcribed: with "Store audio" off it goes now that it has been.
         val dropAudio = !settings.storeAudio
         if (dropAudio) record.audioPath = null

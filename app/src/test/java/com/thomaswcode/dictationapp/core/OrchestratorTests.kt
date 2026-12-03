@@ -31,6 +31,8 @@ import com.thomaswcode.dictationapp.core.session.DictationOrchestrator
 import com.thomaswcode.dictationapp.core.session.DictationState
 import com.thomaswcode.dictationapp.core.session.DictationStateMachine
 import com.thomaswcode.dictationapp.core.session.DictationTrigger
+import com.thomaswcode.dictationapp.core.session.RetryResult
+import com.thomaswcode.dictationapp.core.session.RetryScheduler
 import com.thomaswcode.dictationapp.core.session.StatusHub
 import com.thomaswcode.dictationapp.core.settings.AppPaths
 import com.thomaswcode.dictationapp.core.settings.AppSettings
@@ -40,6 +42,7 @@ import com.thomaswcode.dictationapp.core.transcription.StreamingTranscriber
 import com.thomaswcode.dictationapp.core.transcription.StreamingTranscriberFactory
 import com.thomaswcode.dictationapp.core.transcription.TerminationMessage
 import com.thomaswcode.dictationapp.core.transcription.TurnMessage
+import com.thomaswcode.dictationapp.core.transcription.WordInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +121,9 @@ class FakeTranscriber(private val autoConnect: Boolean = false, private val auto
     private val begin = CompletableDeferred<BeginMessage>()
     val frames = AtomicInteger()
 
+    /** The fill byte of every frame sent, in order. */
+    val sent = CopyOnWriteArrayList<Byte>()
+
     @Volatile var shutdownCalled = false
 
     /** When set, shutdown fails like a socket that dropped during the handshake. */
@@ -148,6 +154,7 @@ class FakeTranscriber(private val autoConnect: Boolean = false, private val auto
     }
 
     override fun sendAudio(pcm16: ByteArray) {
+        sent += pcm16[0]
         if (frames.incrementAndGet() == 1 && autoTurnText != null) onTurn?.invoke(TurnMessage(0, true, true, autoTurnText, autoTurnText))
     }
 
@@ -173,8 +180,11 @@ class FakeTranscriber(private val autoConnect: Boolean = false, private val auto
 
     fun failConnect(e: Throwable) = begin.completeExceptionally(e)
 
-    fun raiseTurn(order: Int, text: String, endOfTurn: Boolean, formatted: Boolean = false) =
-        onTurn?.invoke(TurnMessage(order, formatted, endOfTurn, text, text))
+    fun raiseTurn(order: Int, text: String, endOfTurn: Boolean, formatted: Boolean = false, endMs: Double? = null) =
+        onTurn?.invoke(TurnMessage(order, formatted, endOfTurn, text, text, words = endMs?.let { listOf(WordInfo(0.0, it, text)) }))
+
+    /** The connection drops, as a network fault would. */
+    fun drop() = onFault?.invoke(IOException("socket dropped"))
 }
 
 class FakeInserter : TextInserter {
@@ -356,6 +366,7 @@ class DictationOrchestratorTest {
     private var sinkProbe: (() -> Int)? = null
     private var lookupGate: CompletableDeferred<Unit>? = null
     private var lookupTimeoutMs = DictationOrchestrator.LOOKUP_TIMEOUT_MS
+    private val scheduledRetries = CopyOnWriteArrayList<Long>()
     private val editable = ForegroundContext(7, "com.whatsapp", "WhatsApp", "Chat", null, true, false, "EditText")
     private var context = editable
     private val inserter = FakeInserter()
@@ -409,6 +420,9 @@ class DictationOrchestratorTest {
             logger = NoLogger,
             hasMicrophonePermission = { micGranted },
             lookupTimeoutMs = lookupTimeoutMs,
+            retries = RetryScheduler { scheduledRetries += it },
+            connectTimeoutMs = 300,
+            releaseGraceMs = 400,
         )
         orchestrator.start(scope)
         scope.launch { hub.flashed.collect { flashes.incrementAndGet() } }
@@ -626,50 +640,115 @@ class DictationOrchestratorTest {
     }
 
     @Test
-    fun connectFailureKeepsAudioAndRecordsFailed() {
+    fun aConnectionThatNeverComesKeepsRecordingAndSavesTheDictationForARetry() {
         start()
         orchestrator.press()
         waitForArmed()
         capture.emit(1)
         transcriber.failConnect(IOException("no network"))
+        waitFor("offline shown") { hub.current.streamOffline }
+        // Still recording: the microphone goes on and its frames are written.
+        assertTrue(capture.running)
+        capture.emit(2)
+        waitFor("second frame written") { sink.bytesWritten == 2L * AudioFrame.FRAME_BYTES }
+        orchestrator.release()
         waitForIdleSession()
         val record = history.records.single()
         assertEquals(RecordStatus.Failed, record.status)
+        assertTrue(record.failureReason!!.startsWith(DictationOrchestrator.OFFLINE_REASON))
         assertEquals(sink.path, record.audioPath)
         assertTrue(sink.completed)
-        assertTrue(notifier.toasts.any { it.first == "Network error" })
-        assertEquals("Failed", hub.current.badge)
+        assertEquals(listOf(record.id), scheduledRetries.toList())
+        assertTrue(notifier.toasts.any { it.first == "Network dropped" && it.second.contains("when you are back online") })
+        assertEquals("Saved for retry", hub.current.badge)
+        assertTrue(inserter.inserted.isEmpty())
     }
 
     @Test
-    fun failureWithoutAudioKeepsThePartialTranscript() {
+    fun aDropMidRecordingKeepsTheWordsAndTheAudioEvenWithStoreAudioOff() {
         settings.update { it.copy(storeAudio = false) }
         start()
         orchestrator.press()
         transcriber.completeConnect()
         waitForState(DictationState.Recording)
         capture.emit(1)
-        transcriber.raiseTurn(0, "Half a sentence", endOfTurn = false)
-        transcriber.onFault?.invoke(IOException("socket dropped"))
+        transcriber.raiseTurn(0, "Half a sentence.", endOfTurn = true)
+        transcriber.drop()
+        capture.emit(2)
+        orchestrator.release()
         waitForIdleSession()
         val record = history.records.single()
         assertEquals(RecordStatus.Failed, record.status)
-        assertEquals("Half a sentence", record.rawTranscript)
-        assertNull(record.audioPath)
-        assertTrue(sinks.isEmpty())
-        assertTrue(notifier.toasts.any { it.second.contains("saved in History") })
+        assertEquals("Half a sentence.", record.rawTranscript)
+        // Kept for the retry even with "Store audio" off; it goes once the retry has transcribed it.
+        assertEquals(sinks.first().path, record.audioPath)
+        assertEquals(listOf(record.id), scheduledRetries.toList())
     }
 
     @Test
-    fun failureWithNeitherAudioNorWordsOnlyToasts() {
-        settings.update { it.copy(storeAudio = false) }
+    fun offlineWithNothingRecordedOnlySaysSo() {
         start()
         orchestrator.press()
         waitForArmed()
         transcriber.failConnect(IOException("no network"))
+        waitFor("offline shown") { hub.current.streamOffline }
+        orchestrator.release()
         waitForIdleSession()
         assertTrue(history.records.isEmpty())
-        assertTrue(notifier.toasts.any { it.first == "Dictation failed" })
+        assertTrue(scheduledRetries.isEmpty())
+        assertTrue(notifier.toasts.any { it.first == "Network dropped" && it.second == "Nothing was recorded." })
+    }
+
+    @Test
+    fun aDroppedConnectionReconnectsSendsTheUnheardAudioAgainAndJoinsTheTurns() {
+        start()
+        orchestrator.press()
+        val first = transcriber
+        first.completeConnect()
+        waitForState(DictationState.Recording)
+        capture.emit(1)
+        waitFor("frame 1 sent") { first.sent.size == 1 }
+        // Turn 0 closes over frame 1 (0-100 ms); frame 2 belongs to the open turn 1 when the connection drops.
+        first.raiseTurn(0, "Hello.", endOfTurn = true, formatted = true, endMs = 100.0)
+        capture.emit(2)
+        waitFor("frame 2 sent") { first.sent.size == 2 }
+        first.raiseTurn(1, "wor", endOfTurn = false)
+        first.drop()
+        waitFor("offline shown") { hub.current.streamOffline }
+        capture.emit(3) // said during the outage
+        waitFor("reconnecting") { transcribers.size == 2 }
+        val second = transcribers.last()
+        second.completeConnect()
+        waitFor("back online") { !hub.current.streamOffline }
+        capture.emit(4)
+        // Frame 1 is covered by a closed turn; frames 2 and 3 are sent again, then the live frame 4.
+        waitFor("frames sent again") { second.sent.toList() == listOf<Byte>(2, 3, 4) }
+        second.raiseTurn(0, "World.", endOfTurn = true, formatted = true)
+        orchestrator.release()
+        waitForIdleSession()
+        assertEquals("HELLO. WORLD.", inserter.inserted.single().first)
+        assertEquals("Hello. World.", history.records.single().rawTranscript)
+        assertTrue(scheduledRetries.isEmpty())
+    }
+
+    @Test
+    fun aConnectionThatComesBackJustAfterTheReleaseStillInserts() {
+        start()
+        orchestrator.press()
+        waitForArmed()
+        capture.emit(1)
+        capture.emit(2)
+        transcriber.failConnect(IOException("no network"))
+        waitFor("offline shown") { hub.current.streamOffline }
+        // The next connection hears the words as soon as the audio reaches it, before the shutdown handshake.
+        transcriberFactory = { FakeTranscriber(autoTurnText = "Back in time.") }
+        orchestrator.release()
+        waitFor("reconnecting") { transcribers.size == 2 }
+        val second = transcribers.last()
+        second.completeConnect()
+        waitForIdleSession()
+        assertEquals(listOf<Byte>(1, 2), second.sent.toList())
+        assertEquals("BACK IN TIME.", inserter.inserted.single().first)
     }
 
     @Test
@@ -747,7 +826,8 @@ class DictationOrchestratorTest {
         val record = history.records.single()
         assertEquals(RecordStatus.Failed, record.status)
         assertEquals(sink.path, record.audioPath)
-        assertTrue(notifier.toasts.any { it.first == "Network error" })
+        assertTrue(notifier.toasts.any { it.first == "Network dropped" })
+        assertEquals(listOf(record.id), scheduledRetries.toList())
     }
 
     @Test
@@ -1158,6 +1238,36 @@ class DictationOrchestratorTest {
         assertEquals("the earlier, longer words", record.rawTranscript)
         assertTrue(record.failureReason!!.contains("did not finish"))
         assertTrue(clipboard.texts.isEmpty())
+    }
+
+    @Test
+    fun anAutomaticRetryCopiesTheTextAndDropsAudioKeptOnlyForIt() {
+        settings.update { it.copy(storeAudio = false) }
+        val wav = File(tmp.root, "kept.wav").also { f -> WavFileSink(f.path).apply { write(ByteArray(AudioFrame.FRAME_BYTES * 4) { 3 }); complete() } }
+        transcriberFactory = { FakeTranscriber(autoConnect = true, autoTurnText = "Saved words.") }
+        replayPath = wav.path
+        start()
+        val id = runBlocking {
+            history.insert(DictationRecord(createdAt = 1, updatedAt = 1, status = RecordStatus.Failed, audioPath = wav.path, failureReason = DictationOrchestrator.OFFLINE_REASON + "x"))
+        }
+        assertEquals(RetryResult.Done, runBlocking { orchestrator.retryAutomatically(id, lastAttempt = false) })
+        assertEquals("SAVED WORDS.", clipboard.texts.single())
+        assertTrue(notifier.toasts.any { it.first == "Saved dictation transcribed" })
+        assertNull(history.records.single().audioPath)
+        assertFalse(wav.exists())
+    }
+
+    @Test
+    fun anAutomaticRetryThatCannotConnectTriesLaterQuietly() {
+        val wav = File(tmp.root, "kept.wav").also { f -> WavFileSink(f.path).apply { write(ByteArray(AudioFrame.FRAME_BYTES * 4) { 3 }); complete() } }
+        transcriberFactory = { FakeTranscriber().apply { connectTimesOut = true } }
+        replayPath = wav.path
+        start()
+        val id = runBlocking { history.insert(DictationRecord(createdAt = 1, updatedAt = 1, status = RecordStatus.Failed, audioPath = wav.path)) }
+        assertEquals(RetryResult.TryLater, runBlocking { orchestrator.retryAutomatically(id, lastAttempt = false) })
+        assertTrue(notifier.toasts.isEmpty())
+        assertEquals(RetryResult.TryLater, runBlocking { orchestrator.retryAutomatically(id, lastAttempt = true) })
+        assertTrue(notifier.toasts.single().second.contains("Use Retry in History"))
     }
 
     @Test

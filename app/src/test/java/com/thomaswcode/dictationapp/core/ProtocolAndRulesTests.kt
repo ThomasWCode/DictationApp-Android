@@ -29,6 +29,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranscriptAssemblerTest {
+    @Test
+    fun aNewSegmentDropsTheOpenTurnAndNumbersItsTurnsAfterTheClosedOnes() {
+        val a = TranscriptAssembler()
+        a.ingest(TurnMessage(0, true, true, "Hello.", "Hello."))
+        a.ingest(TurnMessage(1, false, false, "wor", "wor"))
+        a.startSegment()
+        // The reconnected session numbers from 0 again; its turns follow the closed ones.
+        a.ingest(TurnMessage(0, true, true, "World.", "World."))
+        assertEquals("Hello. World.", a.finalText)
+        a.startSegment()
+        a.ingest(TurnMessage(0, false, false, "again", "again"))
+        assertEquals("Hello. World. again", a.liveText)
+    }
+
     private fun turn(order: Int, text: String, end: Boolean, formatted: Boolean = false, utterance: String? = null) =
         TurnMessage(turnOrder = order, transcript = text, utterance = utterance ?: text, endOfTurn = end, turnIsFormatted = formatted)
 

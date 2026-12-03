@@ -507,7 +507,8 @@ class DictationOrchestrator(
             if (!connected) {
                 t.abort()
                 goOffline(s, lastError)
-                delay(minOf(backoff, s.reconnectBudgetMs(clock()) ?: backoff).coerceAtLeast(0))
+                // The user finishing cuts the wait short: the grace is better spent trying again at once.
+                withTimeoutOrNull(minOf(backoff, s.reconnectBudgetMs(clock()) ?: backoff).coerceAtLeast(0)) { s.recordingEnded.await() }
                 backoff = (backoff * 2).coerceAtMost(RECONNECT_MAX_DELAY_MS)
                 continue
             }
@@ -1111,6 +1112,9 @@ class DictationOrchestrator(
         @Volatile var lostAudio = false
 
         @Volatile private var recordingEndedAt: Long? = null
+
+        /** Completes when the microphone stops (see [endRecording]). */
+        val recordingEnded = CompletableDeferred<Unit>()
         @Volatile private var graceMs = RELEASE_RECONNECT_GRACE_MS
 
         /** Frames sent but not yet covered by a closed turn, with their start (ms into the recording). */
@@ -1140,6 +1144,7 @@ class DictationOrchestrator(
         fun endRecording(now: Long, grace: Long) {
             graceMs = grace
             recordingEndedAt = now
+            recordingEnded.complete(Unit)
         }
 
         /** Null while recording (reconnect for as long as it lasts); afterwards what is left of the grace. */

@@ -20,6 +20,10 @@ right app, tone and status.
 - [ ] Drag onto "Hide 10 min": bubble disappears; Home shows "Bubble is hidden"; "Show now" brings it back.
 - [ ] Shrink when idle: shrinks after 5 s, restores on touch.
 - [ ] Airplane mode: bubble turns grey.
+- [ ] Hands-free: a round →| button sits directly under the ✓; the pill and its bars are the usual size. It is gone
+      after finishing, and in push-to-talk.
+- [ ] →| on a long rambling message: inserted shorter, no detail lost; "oh my god" comes out as "omg".
+- [ ] →| in WhatsApp (Casual) on "Saturday evening": "eve"; in an email app: "evening".
 
 ## Dictating
 

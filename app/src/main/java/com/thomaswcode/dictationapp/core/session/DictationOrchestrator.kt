@@ -183,6 +183,9 @@ class DictationOrchestrator(
     /** Hold released, or the check mark tapped in hands-free mode: finish and insert. */
     fun release() = events.trySend(ControlEvent.Release)
 
+    /** The shorten button (→|) on the hands-free pill: finish like the check mark, with the cleanup shortening the text. */
+    fun releaseShortened() = events.trySend(ControlEvent.ReleaseShortened)
+
     /** The press was a quick tap: keep dictating with nothing held until [release] or [cancel]. */
     fun enterHandsFree() = events.trySend(ControlEvent.HandsFree)
 
@@ -231,6 +234,10 @@ class DictationOrchestrator(
                 }
             }
             ControlEvent.Release -> session?.release()
+            ControlEvent.ReleaseShortened -> session?.let { s ->
+                s.shorten = true
+                s.release()
+            }
             ControlEvent.HandsFree -> session?.let { s ->
                 s.handsFree = true
                 hub.update { it.copy(handsFree = true) }
@@ -418,15 +425,18 @@ class DictationOrchestrator(
             publishSession(s, DictationState.PostProcessing, "Cleaning up")
             record.tone = s.tone
             record.level = s.level
+            record.shortened = s.shorten
             val keyterms = KeytermsSelector.select(settings.dictionary)
-            val request = PostProcessRequest(s.level, s.tone, keyterms, s.context.appName, s.context.url, s.rule.hint, pauseMarkedTranscript = s.assembler.pauseMarkedText)
+            // Shortening is a cleanup in its own right: at level None it still runs, with the pauses marked as at Medium.
+            val level = if (s.shorten && s.level == CleanupLevel.None) CleanupLevel.Medium else s.level
+            val request = PostProcessRequest(level, s.tone, keyterms, s.context.appName, s.context.url, s.rule.hint, pauseMarkedTranscript = s.assembler.pauseMarkedText, concise = s.shorten)
             val result = postProcessor.process(rawText, request)
             s.mark("cleanup")
             reportCleanupProblem(result.configurationProblem, result.applied)
             record.cleanedText = if (result.applied) result.text else ""
             record.llmModel = result.model
             record.failureReason = if (result.applied) null else result.failureReason
-            val badge = if (result.applied || !PostProcessorRouter.needsLlm(s.level, s.tone)) null else "cleanup skipped"
+            val badge = if (result.applied || (!PostProcessorRouter.needsLlm(s.level, s.tone) && !s.shorten)) null else "cleanup skipped"
             machine.fire(DictationTrigger.PostProcessed)
 
             // 7. Inserting. Re-check the focused field; if focus moved to another field, insert there but keep
@@ -621,6 +631,7 @@ class DictationOrchestrator(
         record.rawTranscript = s.assembler.finalText
         record.tone = s.tone
         record.level = s.level
+        record.shortened = s.shorten
         record.durationMs = s.audioDurationMs.toInt()
         if (s.connections > 0) record.costEstimate = CostEstimator.sttCost(settings.current.speechModel, s.audioDurationMs / 1000.0)
         record.updatedAt = clock()
@@ -752,6 +763,7 @@ class DictationOrchestrator(
         record.rawTranscript = s.assembler.finalText
         record.tone = s.tone
         record.level = s.level
+        record.shortened = s.shorten
         record.durationMs = s.audioDurationMs.toInt()
         record.updatedAt = clock()
         if ((record.audioPath != null || record.rawTranscript.isNotBlank()) && saveRecord(record) && record.audioPath != null) sink?.complete()
@@ -775,6 +787,7 @@ class DictationOrchestrator(
         record.rawTranscript = s.assembler.finalText
         record.tone = s.tone
         record.level = s.level
+        record.shortened = s.shorten
         record.durationMs = s.audioDurationMs.toInt()
         if (transcriber?.connectLatencyMs != null && record.costEstimate == null) {
             // The streaming session was open and billed; no summary, so the audio sent is the best estimate.
@@ -1008,7 +1021,8 @@ class DictationOrchestrator(
             return RetryResult.GiveUp
         }
 
-        val request = PostProcessRequest(record.level, record.tone, KeytermsSelector.select(settings.dictionary), record.appName, record.url, null, pauseMarkedTranscript = transcript.pauseMarkedText)
+        val level = if (record.shortened && record.level == CleanupLevel.None) CleanupLevel.Medium else record.level
+        val request = PostProcessRequest(level, record.tone, KeytermsSelector.select(settings.dictionary), record.appName, record.url, null, pauseMarkedTranscript = transcript.pauseMarkedText, concise = record.shortened)
         val result = postProcessor.process(transcript.text, request)
         reportCleanupProblem(result.configurationProblem, result.applied)
         // An automatic retry takes over the clipboard only soon after the dictation: later, the user has moved on and
@@ -1107,6 +1121,8 @@ class DictationOrchestrator(
 
         data object Release : ControlEvent
 
+        data object ReleaseShortened : ControlEvent
+
         data object HandsFree : ControlEvent
 
         data class Cancel(val silent: Boolean) : ControlEvent
@@ -1141,6 +1157,9 @@ class DictationOrchestrator(
         @Volatile var level: CleanupLevel = CleanupLevel.Light
 
         @Volatile var handsFree = false
+
+        /** Finished with the shorten button. */
+        @Volatile var shorten = false
 
         @Volatile var transcriber: StreamingTranscriber? = null
 

@@ -159,6 +159,32 @@ class PromptBuilderTest {
     @Test
     fun noKeytermsSaysNone() = assertTrue(PromptBuilder.buildSystemPrompt(ctx()).contains("(none)"))
 
+    @Test
+    fun shortenKeepsEveryDetailAndClipsWordsOnlyInCasual() {
+        val neutral = PromptBuilder.buildSystemPrompt(ctx(CleanupLevel.Medium, Tone.Neutral).copy(concise = true))
+        listOf("Keep EVERY detail", "\"oh my god\" -> \"omg\"", "always in lowercase", "Do not clip ordinary words", "never drop a detail")
+            .forEach { assertTrue(it, neutral.contains(it)) }
+        assertFalse(neutral.contains("Cleanup level:"))
+        assertFalse(neutral.contains("±20%"))
+        assertFalse(neutral.contains("\"evening\" -> \"eve\""))
+        val casual = PromptBuilder.buildSystemPrompt(ctx(CleanupLevel.Medium, Tone.Casual).copy(concise = true))
+        assertTrue(casual.contains("\"evening\" -> \"eve\""))
+        assertTrue(casual.contains("Saturday eve?"))
+        assertTrue(casual.contains("\"you\", not \"u\""))
+    }
+
+    @Test
+    fun shortenedAbbreviationsAreAlwaysLowercase() = assertEquals(
+        "btw, the train is late. tbh I'm glad. omg! Bob and Tbilisi stay.",
+        PromptBuilder.lowercaseAbbreviations("Btw, the train is late. TBH I'm glad. OMG! Bob and Tbilisi stay."),
+    )
+
+    @Test
+    fun lowercasingLeavesUrlsIdentifiersAndDictionaryTermsAlone() = assertEquals(
+        "See https://example.com/FYI and FYI.txt, user@OMG.org, my-IDK-id. FYI stays; btw goes.",
+        PromptBuilder.lowercaseAbbreviations("See https://example.com/FYI and FYI.txt, user@OMG.org, my-IDK-id. FYI stays; BTW goes.", listOf("FYI")),
+    )
+
     /**
      * The golden copy of the prompt, word for word, shared with the Windows app's test: a change to the wording shows up
      * here and must be made in both apps. To update it after a deliberate change, copy build/golden/system-prompt.txt
@@ -188,6 +214,13 @@ class PromptBuilderTest {
 }
 
 class PostProcessorRouterTest {
+    @Test
+    fun shorteningAlwaysGoesToTheModel() = kotlinx.coroutines.runBlocking {
+        val llm = FakePostProcessor()
+        PostProcessorRouter(PassthroughPostProcessor(), llm).process("words", PostProcessRequest(CleanupLevel.None, Tone.Neutral, emptyList(), "app", null, null, concise = true))
+        assertEquals(1, llm.requests.size)
+    }
+
     @Test
     fun noneNeutralNeedsNoLlm() {
         assertFalse(PostProcessorRouter.needsLlm(CleanupLevel.None, Tone.Neutral))
@@ -235,6 +268,30 @@ class OutputValidatorTest {
 
     @Test
     fun shortInputsSkipRatioChecks() = assertTrue(OutputValidator.validate("hi there um", "Hi there, there.").isValid)
+
+    @Test
+    fun shorteningMayGoFurtherThanACleanupButNotIntoAnAnswer() {
+        val rambling = "so um basically what I wanted to say was that you know the meeting is moved to thursday at three " +
+            "and I mean it is in the same room as before so yeah that is pretty much it really I think"
+        val short = "The meeting is moved to Thursday at 3, same room as before."
+        assertFalse(OutputValidator.validate(rambling, short).isValid)
+        assertTrue(OutputValidator.validate(rambling, short, concise = true).isValid)
+        assertFalse(OutputValidator.validate(rambling, "Sure, I can help you reschedule the meeting.", concise = true).isValid)
+    }
+
+    @Test
+    fun shortenedAbbreviationsCountAsTheSpeakersWords() {
+        val raw = "Oh my god, I don't know about tomorrow evening."
+        assertFalse(OutputValidator.validate(raw, "omg, idk about tmrw eve.").isValid)
+        assertTrue(OutputValidator.validate(raw, "omg, idk about tmrw eve.", concise = true).isValid)
+        assertFalse(OutputValidator.validate(raw, "Sure, I can help you plan tomorrow evening.", concise = true).isValid)
+    }
+
+    @Test
+    fun aTranscriptThatAlreadyAbbreviatesOrNamesEveStillMatches() {
+        val raw = "um so Eve texted omg omg omg back to Eve"
+        assertTrue(OutputValidator.validate(raw, "Eve texted omg omg omg back to Eve.", concise = true).isValid)
+    }
 
     @Test
     fun anAnswerToAShortInputIsStillCaughtByItsWords() =

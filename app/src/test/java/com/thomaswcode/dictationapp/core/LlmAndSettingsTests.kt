@@ -59,14 +59,16 @@ class LlmPostProcessorTest {
     private val request = PostProcessRequest(CleanupLevel.Medium, Tone.Formal, listOf("LSHTM"), "Gmail", null, "This is an email.")
     private val raw = "so um I think we should ship on tuesday"
 
+    // One address, by number: "localhost" can also mean ::1 (Linux CI), and after a call given up on a connection that
+    // never finished an exchange OkHttp tries the other address first, where nothing listens ("Connection refused").
     @Before
-    fun start() = server.start()
+    fun start() = server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
 
     @After
     fun stop() = server.shutdown()
 
     private fun settings(model: String = "a", fallbacks: List<String> = listOf("b", "c")) =
-        FixedSettings(AppSettings(llmBaseUrl = server.url("/").toString(), llmModel = model, llmFallbackModels = fallbacks))
+        FixedSettings(AppSettings(llmBaseUrl = "http://127.0.0.1:${server.port}/", llmModel = model, llmFallbackModels = fallbacks))
 
     private fun processor(s: SettingsStore = settings(), keys: ApiKeyProvider = StaticKeys(), perAttempt: Long = 4_000, total: Long = 8_000) =
         LlmPostProcessor(SdkAnthropicClients, keys, { s.current }, NoLogger, perAttempt, total)

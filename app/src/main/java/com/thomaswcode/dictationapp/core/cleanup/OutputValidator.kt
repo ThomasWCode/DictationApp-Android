@@ -12,6 +12,9 @@ object OutputValidator {
     const val MAX_LENGTH_RATIO = 2.5
     const val MIN_LENGTH_RATIO = 0.4
 
+    /** With the shorten button, a long rambling dictation may legitimately come back much shorter. */
+    const val MIN_LENGTH_RATIO_CONCISE = 0.15
+
     /**
      * Below this share of the output's words found in the transcript, the output is an answer or a refusal, not a
      * cleanup. Real cleanups keep at least 80% (328 of them on the phone, Medium); the answers and refusals that were
@@ -34,7 +37,7 @@ object OutputValidator {
     /** Chinese and Japanese characters, each counted as a word: those scripts have no spaces between words. */
     private val cjk = Regex("""([\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])""")
 
-    fun validate(rawInput: String, modelOutput: String?): ValidationResult {
+    fun validate(rawInput: String, modelOutput: String?, concise: Boolean = false): ValidationResult {
         if (modelOutput == null) {
             return ValidationResult(false, "", "empty")
         }
@@ -61,11 +64,13 @@ object OutputValidator {
             return ValidationResult(false, text, "too-long:" + String.format(Locale.ROOT, "%.2f", ratio))
         }
 
-        if (inputLen >= 20 && ratio < MIN_LENGTH_RATIO) {
+        if (inputLen >= 20 && ratio < (if (concise) MIN_LENGTH_RATIO_CONCISE else MIN_LENGTH_RATIO)) {
             return ValidationResult(false, text, "too-short:" + String.format(Locale.ROOT, "%.2f", ratio))
         }
 
-        val overlap = wordOverlap(rawInput, text)
+        // Shortened, the speaker's "oh my god" may come back as "omg": both sides are compared written out, so a
+        // transcript that already says "omg" or names Eve still matches itself.
+        val overlap = if (concise) wordOverlap(expandShortenings(rawInput), expandShortenings(text)) else wordOverlap(rawInput, text)
         if (overlap != null && overlap < MIN_WORD_OVERLAP) {
             return ValidationResult(false, text, "not-the-transcript:" + String.format(Locale.ROOT, "%.2f", overlap))
         }
@@ -108,6 +113,21 @@ object OutputValidator {
         Regex("""\b(\w+)'ll\b""") to "$1 will",
         Regex("""\b(\w+)'d\b""") to "$1 would",
     )
+
+    /**
+     * The abbreviations and clipped words the shorten prompt asks for, and ones the model was seen to use. Not those
+     * that are also words ("sat", "sun", "min"): written out, a faithful answer would look less like the transcript.
+     */
+    private val shortenings = mapOf(
+        "omg" to "oh my god", "btw" to "by the way", "tbh" to "to be honest", "idk" to "i do not know",
+        "imo" to "in my opinion", "fyi" to "for your information", "ngl" to "not going to lie", "tbf" to "to be fair",
+        "eve" to "evening", "tmrw" to "tomorrow", "prob" to "probably", "mins" to "minutes", "tues" to "tuesday",
+        "weds" to "wednesday", "thurs" to "thursday",
+    )
+    private val shortening = Regex("""\b(?i:${shortenings.keys.joinToString("|")})\b""")
+
+    /** [text] with each shortening written out, for comparing a shortened answer with the transcript. */
+    fun expandShortenings(text: String): String = shortening.replace(text) { shortenings.getValue(it.value.lowercase(Locale.ROOT)) }
 
     private fun words(s: String): List<String> {
         var text = normalise(s)

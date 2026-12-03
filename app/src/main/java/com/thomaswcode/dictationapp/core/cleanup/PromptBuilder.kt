@@ -8,6 +8,8 @@ data class PromptContext(
     val url: String?,
     val appHint: String?,
     val pauseMarkers: Boolean = false,
+    /** Shorten (the bubble's →| button): replaces the cleanup level's instruction and the length rule. */
+    val concise: Boolean = false,
 )
 
 /** Pure. Builds the system prompt for the cleanup call. Same wording as the Windows app. */
@@ -45,7 +47,11 @@ object PromptBuilder {
         }
         append("4. Preserve the exact spelling and capitalisation of these terms if present: ")
         appendLine(if (ctx.keyterms.isEmpty()) "(none)" else ctx.keyterms.joinToString(", "))
-        append("5. Cleanup level: ").appendLine(levelInstruction(ctx.level))
+        if (ctx.concise) {
+            append("5. Shorten: ").appendLine(conciseInstruction(ctx.tone))
+        } else {
+            append("5. Cleanup level: ").appendLine(levelInstruction(ctx.level))
+        }
         append("6. Tone: ").appendLine(toneInstruction(ctx.tone))
         append("7. Context: the text is being typed into ").append(ctx.appName.ifBlank { "an unknown application" })
         if (!ctx.url.isNullOrBlank()) {
@@ -58,11 +64,63 @@ object PromptBuilder {
         }
 
         appendLine()
-        appendLine("Output length must stay within ±20% of the input word count except where disfluencies are removed.")
-        appendLine()
-        appendLine("Example:")
-        appendLine(example(ctx.level))
+        if (ctx.concise) {
+            appendLine("Make it as short as these rules allow, but never drop a detail.")
+            appendLine()
+            appendLine("Example:")
+            appendLine(conciseExample(ctx.tone))
+        } else {
+            appendLine("Output length must stay within ±20% of the input word count except where disfluencies are removed.")
+            appendLine()
+            appendLine("Example:")
+            appendLine(example(ctx.level))
+        }
     }
+
+    /**
+     * The shorten button: the speaker dictated something long and wants it as they would have written it. Every detail
+     * stays; spoken padding goes. Spoken set phrases become their lowercase abbreviations in every tone; clipped words
+     * ("eve") only in Casual, where they read naturally (a WhatsApp message, say).
+     */
+    fun conciseInstruction(tone: Tone): String = buildString {
+        append("The speaker wants this shorter than they said it, as they would have written it. Remove what comes from ")
+        append("speaking rather than writing: fillers, false starts, repetition, rambling lead-ins, asides and whole sections ")
+        append("that add nothing, and long-winded phrasing (\"I was just wondering if you might be able to\" -> \"could you\"). ")
+        append("Keep EVERY detail: every fact, name, number, date, time, place, request, question, reason and feeling the ")
+        append("speaker gave, with times, dates and places in their words. Tighten their words; do not summarise in your own ")
+        append("words, and add nothing. Write spoken set ")
+        append("phrases as their common abbreviations, always in lowercase, even at the start of a sentence (\"oh my god\" -> ")
+        append("\"omg\", \"by the way\" -> \"btw\", \"to be honest\" -> \"tbh\", \"I don't know\" -> \"idk\").")
+        if (tone == Tone.Casual) {
+            append(" Casual: fillers still go, and a few long everyday words may be clipped the way people text them ")
+            append("(\"evening\" -> \"eve\", \"tomorrow\" -> \"tmrw\", \"probably\" -> \"prob\"); every other word stays whole ")
+            append("(\"you\", not \"u\"; \"second\", not \"2nd\"; \"Tuesday\", not \"tues\").")
+        } else {
+            append(" Do not clip ordinary words (keep \"evening\", \"tomorrow\").")
+        }
+    }
+
+    /**
+     * The abbreviations [conciseInstruction] asks for, written in lowercase whatever the model did. Only as words of
+     * prose: not joined to a letter, digit or the marks of a URL, path, address or identifier ("example.com/FYI", "FYI.txt").
+     */
+    private val ABBREVIATIONS = Regex("""(?<![\w/.@:#=\-])(?i:omg|btw|tbh|idk|imo|fyi|ngl|tbf|lol)(?![\w/@=\-]|[.:]\w)""")
+
+    /**
+     * The user wants these always in lowercase, even starting a sentence ("Btw" -> "btw"): a guarantee, not a request.
+     * A dictionary term written exactly so ([keepAsIs], "FYI" say) keeps its capitals, as the prompt promises.
+     */
+    fun lowercaseAbbreviations(text: String, keepAsIs: Collection<String> = emptyList()): String =
+        ABBREVIATIONS.replace(text) { m -> if (m.value in keepAsIs) m.value else m.value.lowercase() }
+
+    private fun conciseExample(tone: Tone): String =
+        "Input: oh my god so I was thinking um you know about the thing on saturday evening and I was just wondering if " +
+            "you might be able to bring the speakers because ours are broken and the party starts at eight\n" +
+            if (tone == Tone.Casual) {
+                "Output: omg, could you bring the speakers on Saturday eve? Ours are broken and the party starts at 8."
+            } else {
+                "Output: omg, could you bring the speakers on Saturday evening? Ours are broken and the party starts at 8."
+            }
 
     fun levelInstruction(level: CleanupLevel): String = when (level) {
         CleanupLevel.None -> "Do not change wording; apply only the tone rules and formatting commands."

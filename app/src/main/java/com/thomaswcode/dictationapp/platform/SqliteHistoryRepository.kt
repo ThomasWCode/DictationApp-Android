@@ -142,6 +142,7 @@ class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : Histo
         put("llm_model", r.llmModel)
         put("failure_reason", r.failureReason)
         put("ai_edit_undone", if (r.aiEditUndone) 1 else 0)
+        put("shortened", if (r.shortened) 1 else 0)
     }
 
     private fun read(c: Cursor) = DictationRecord(
@@ -164,13 +165,14 @@ class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : Histo
         llmModel = c.getString(16),
         failureReason = c.getString(17),
         aiEditUndone = c.getInt(18) != 0,
+        shortened = c.getInt(19) != 0,
     )
 
     companion object {
         const val DB_NAME = "history.db"
 
         private const val COLUMNS =
-            "id, created_at, updated_at, raw_transcript, cleaned_text, inserted_text, tone, level, package_name, app_label, window_title, url, duration_ms, audio_path, cost_estimate, status, llm_model, failure_reason, ai_edit_undone"
+            "id, created_at, updated_at, raw_transcript, cleaned_text, inserted_text, tone, level, package_name, app_label, window_title, url, duration_ms, audio_path, cost_estimate, status, llm_model, failure_reason, ai_edit_undone, shortened"
 
         /** One list of statements per schema version; SQLiteOpenHelper records the version reached. */
         private val MIGRATIONS: List<List<String>> = listOf(
@@ -228,6 +230,8 @@ class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : Histo
                 END
                 """,
             ),
+            // v2: finished with the bubble's shorten button, so a retry shortens too
+            listOf("ALTER TABLE dictations ADD COLUMN shortened INTEGER NOT NULL DEFAULT 0"),
         )
 
         /**

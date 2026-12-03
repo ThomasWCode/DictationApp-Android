@@ -135,7 +135,7 @@ class LlmPostProcessor(
         ) marked else rawTranscript
         val pauseMarkers = input !== rawTranscript
         val systemPrompt = PromptBuilder.buildSystemPrompt(
-            PromptContext(request.level, request.tone, request.keyterms, request.appName, request.url, request.appHint, pauseMarkers),
+            PromptContext(request.level, request.tone, request.keyterms, request.appName, request.url, request.appHint, pauseMarkers, request.concise),
         )
         val started = System.nanoTime()
         val attempts = mutableListOf<String>() // one reason per failed attempt: the trail kept when every model fails
@@ -165,7 +165,7 @@ class LlmPostProcessor(
                         }
 
                         // Markers removed first, so the checks see exactly the text that would be inserted.
-                        val validation = OutputValidator.validate(rawTranscript, if (pauseMarkers) TranscriptAssembler.removePauseMarkers(parsed.content) else parsed.content)
+                        val validation = OutputValidator.validate(rawTranscript, if (pauseMarkers) TranscriptAssembler.removePauseMarkers(parsed.content) else parsed.content, request.concise)
                         if (!validation.isValid) {
                             attempts.add("$model:invalid-${validation.reason}")
                             // Reason and size only: log files outlive the history retention, so no dictated text.
@@ -176,7 +176,8 @@ class LlmPostProcessor(
                         val elapsed = (System.nanoTime() - started) / 1_000_000
                         lastCallAt = System.nanoTime()
                         logger.info("LLM cleanup via $model in $elapsed ms (level=${request.level}, tone=${request.tone}, pauses=$pauseMarkers, stop=${stop ?: "none"}, tokens=${parsed.inputTokens}+${parsed.outputTokens}, cache read ${parsed.cacheRead} write ${parsed.cacheWrite})")
-                        return@withTimeout PostProcessResult(validation.text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem, parsed.cacheRead, parsed.cacheWrite)
+                        val text = if (request.concise) PromptBuilder.lowercaseAbbreviations(validation.text, request.keyterms) else validation.text
+                        return@withTimeout PostProcessResult(text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem, parsed.cacheRead, parsed.cacheWrite)
                     } catch (e: AnthropicServiceException) {
                         val code = e.statusCode()
                         val body = runCatching { e.body().toString() }.getOrNull()

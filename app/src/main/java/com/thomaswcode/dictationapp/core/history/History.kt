@@ -38,6 +38,8 @@ data class DictationRecord(
     var llmModel: String? = null,
     var failureReason: String? = null,
     var aiEditUndone: Boolean = false,
+    /** Finished with the bubble's shorten button (Android only): a retry shortens it too. */
+    var shortened: Boolean = false,
 ) {
     val hasAudio: Boolean get() = !audioPath.isNullOrEmpty()
 

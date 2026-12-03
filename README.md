@@ -6,7 +6,8 @@ it (or hold it) and speak: your words are transcribed by AssemblyAI, cleaned up 
 
 - **The bubble**: a small circle that follows the keyboard, adjustable in size (50–160%) and idle opacity
   (20–100%). There is no full floating window on Android, only the bubble.
-  - **Tap**: hands-free. The bubble becomes a pill with **✕** (discard), a live level meter, and **✓** (insert).
+  - **Tap**: hands-free. The bubble becomes a pill with **✕** (discard), a live level meter, and **✓** (insert),
+    with **→|** under the ✓ to insert a shortened version: what speaking added is cut, every detail kept.
   - **Hold**: push-to-talk; release to insert. Slide your finger away before releasing to discard.
   - **Drag**: it snaps to the nearest edge and remembers its height above the keyboard. Drop it on the
     **Hide 10 min** target at the bottom to snooze it.

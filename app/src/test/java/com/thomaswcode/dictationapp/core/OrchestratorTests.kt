@@ -1248,13 +1248,29 @@ class DictationOrchestratorTest {
         replayPath = wav.path
         start()
         val id = runBlocking {
-            history.insert(DictationRecord(createdAt = 1, updatedAt = 1, status = RecordStatus.Failed, audioPath = wav.path, failureReason = DictationOrchestrator.OFFLINE_REASON + "x"))
+            history.insert(DictationRecord(createdAt = System.currentTimeMillis(), updatedAt = 1, status = RecordStatus.Failed, audioPath = wav.path, failureReason = DictationOrchestrator.OFFLINE_REASON + "x"))
         }
         assertEquals(RetryResult.Done, runBlocking { orchestrator.retryAutomatically(id, lastAttempt = false) })
         assertEquals("SAVED WORDS.", clipboard.texts.single())
         assertTrue(notifier.toasts.any { it.first == "Saved dictation transcribed" })
         assertNull(history.records.single().audioPath)
         assertFalse(wav.exists())
+    }
+
+    @Test
+    fun anAutomaticRetryLongAfterTheDictationTranscribesWithoutCopying() {
+        val wav = File(tmp.root, "late.wav").also { f -> WavFileSink(f.path).apply { write(ByteArray(AudioFrame.FRAME_BYTES * 4) { 3 }); complete() } }
+        transcriberFactory = { FakeTranscriber(autoConnect = true, autoTurnText = "Late words.") }
+        replayPath = wav.path
+        start()
+        // Ended (created at 1, 0 ms long) long before now: over the 90 s window.
+        val id = runBlocking { history.insert(DictationRecord(createdAt = 1, updatedAt = 1, status = RecordStatus.Failed, audioPath = wav.path)) }
+        assertEquals(RetryResult.Done, runBlocking { orchestrator.retryAutomatically(id, lastAttempt = false) })
+        assertTrue(clipboard.texts.isEmpty())
+        val record = history.records.single()
+        assertEquals(RecordStatus.Transcribed, record.status)
+        assertEquals("LATE WORDS.", record.insertedText)
+        assertTrue(notifier.toasts.any { it.first == "Saved dictation transcribed" && it.second.contains("in History") })
     }
 
     @Test

@@ -364,13 +364,10 @@ class DictationOrchestrator(
             val turnsClosed = CompletableDeferred<Unit>()
             val handshake = jobs.async { runCatching { t.shutdown(HANDSHAKE_CAP_MS) { turnsClosed.complete(Unit) } } }
             // Not with a backlog: its summary must be read before the transcript can be trusted (see below).
-            // Not with a backlog: its summary must be read before the transcript can be trusted (see below). And only when
-            // the closing turn reaches the end of the speech: a turn from an earlier pause can close just as the handshake
-            // starts, while the last words are still on their way.
             val early = ended.backlogMs <= BACKLOG_TOLERANCE_MS && select<Boolean> {
                 turnsClosed.onJoin { true }
                 handshake.onJoin { false }
-            } && s.closedCoversSpeech()
+            }
             var termination: TerminationMessage? = null
             if (early) {
                 s.mark("turns")
@@ -518,12 +515,7 @@ class DictationOrchestrator(
             t.onTurn = { turn ->
                 if (s.assembler.ingest(turn)) hub.update { it.copy(liveText = s.assembler.liveText) }
                 // The words a closed turn covers will not be needed again after a reconnection.
-                if (turn.endOfTurn) {
-                    turn.words?.lastOrNull()?.let {
-                        s.confirmUntil(segmentStartMs + it.end.toLong())
-                        s.closedUntil(segmentStartMs + it.end.toLong())
-                    }
-                }
+                if (turn.endOfTurn) turn.words?.lastOrNull()?.let { s.confirmUntil(segmentStartMs + it.end.toLong()) }
             }
             t.onFault = { fault.complete(it) }
             s.dropStream = { e -> fault.complete(e) }
@@ -1266,26 +1258,11 @@ class DictationOrchestrator(
         fun timings(): String = synchronized(marks) { marks.joinToString(", ") { "${it.first} ${it.second}" } }
 
         fun onFrame(frame: AudioFrame) {
-            val total = bytes.addAndGet(frame.pcm16.size.toLong())
+            bytes.addAndGet(frame.pcm16.size.toLong())
             lastLevel = levels.add(frame.peak)
             if (frame.peak > maxPeak) maxPeak = frame.peak
-            // Speech, roughly: a frame at least a quarter as loud as the loudest so far. Silence after the last word is not.
-            if (frame.peak >= LOUD_FRACTION * maxPeak) lastLoudEndMs = total * 1000 / BYTES_PER_SECOND
             frameCount++
         }
-
-        /** Where the last loud frame ends, in ms into the recording. */
-        @Volatile private var lastLoudEndMs = 0L
-
-        /** Where the latest closed turn's last word ends, in ms into the recording. */
-        @Volatile private var closedEndMs = 0L
-
-        fun closedUntil(ms: Long) {
-            if (ms > closedEndMs) closedEndMs = ms
-        }
-
-        /** The closed turns reach the end of the speech (within [COVER_TOLERANCE_MS]). */
-        fun closedCoversSpeech(): Boolean = closedEndMs + COVER_TOLERANCE_MS >= lastLoudEndMs
     }
 
     companion object {
@@ -1326,12 +1303,6 @@ class DictationOrchestrator(
 
         /** Failure reason of a dictation saved for a retry because the network let it down. */
         const val OFFLINE_REASON = "Offline: "
-
-        /** A frame at least this fraction of the loudest so far counts as speech (see DictationSession.closedCoversSpeech). */
-        private const val LOUD_FRACTION = 0.25f
-
-        /** How far before the end of the speech the closing turn's last word may end and still be taken as covering it. */
-        const val COVER_TOLERANCE_MS = 600L
 
         /** Audio a connection may still have to process when the dictation finishes without the summary being checked. */
         const val BACKLOG_TOLERANCE_MS = 1_500L

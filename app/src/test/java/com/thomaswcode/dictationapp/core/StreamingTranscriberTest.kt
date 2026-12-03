@@ -10,9 +10,11 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.ByteString
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 
@@ -26,18 +28,31 @@ class StreamingTranscriberTest {
     @After
     fun stop() = server.shutdown()
 
-    /** Answers ForceEndpoint with an unformatted closing turn, then its formatted version, then the Termination summary. */
-    private fun scriptedServer() = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+    private fun turn(order: Int, text: String, endOfTurn: Boolean, formatted: Boolean) =
+        """{"type":"Turn","turn_order":$order,"turn_is_formatted":$formatted,"end_of_turn":$endOfTurn,"transcript":"$text","utterance":"$text"}"""
+
+    /**
+     * Answers the first audio with [onAudio]'s turns and ForceEndpoint with [onForceEndpoint]'s (a pause between each),
+     * then Terminate with the summary.
+     */
+    private fun scriptedServer(onAudio: List<String>, onForceEndpoint: List<String>) = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+        private var heard = false
+
         override fun onOpen(webSocket: WebSocket, response: Response) {
             webSocket.send("""{"type":"Begin","id":"s1","expires_at":0}""")
         }
 
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (heard) return
+            heard = true
+            onAudio.forEach { webSocket.send(it) }
+        }
+
         override fun onMessage(webSocket: WebSocket, text: String) {
             when {
-                text.contains("ForceEndpoint") -> {
-                    webSocket.send("""{"type":"Turn","turn_order":0,"turn_is_formatted":false,"end_of_turn":true,"transcript":"hello world","utterance":"hello world"}""")
+                text.contains("ForceEndpoint") -> onForceEndpoint.forEach {
+                    webSocket.send(it)
                     Thread.sleep(150)
-                    webSocket.send("""{"type":"Turn","turn_order":0,"turn_is_formatted":true,"end_of_turn":true,"transcript":"Hello, world.","utterance":"Hello, world."}""")
                 }
                 text.contains("Terminate") -> {
                     webSocket.send("""{"type":"Termination","audio_duration_seconds":1.0,"session_duration_seconds":2.0}""")
@@ -47,20 +62,59 @@ class StreamingTranscriberTest {
         }
     })
 
-    @Test
-    fun theClosingTurnIsSignalledInItsFormattedFormOnceTheTranscriptHasIt() = runBlocking {
-        server.enqueue(scriptedServer())
+    /** Connects, sends a frame and waits until the server's answer to it is in the transcript. */
+    private suspend fun connected(heard: String): Pair<AssemblyAiStreamingTranscriber, TranscriptAssembler> {
         val t = AssemblyAiStreamingTranscriber(OkHttpClient(), StaticKeys(), NoLogger, server.url("/ws").toString().replace("http", "ws"))
         val assembler = TranscriptAssembler()
-        t.onTurn = { assembler.ingest(it) }
+        t.onTurn = { synchronized(assembler) { assembler.ingest(it) } }
         t.connect(SessionOptions(speechModel = "universal-3-5-pro"))
         t.sendAudio(ByteArray(3200))
+        val deadline = System.currentTimeMillis() + 3_000
+        while (synchronized(assembler) { assembler.finalText } != heard) {
+            check(System.currentTimeMillis() < deadline) { "the server's first turns never arrived" }
+            Thread.sleep(10)
+        }
+        return t to assembler
+    }
+
+    @Test
+    fun theClosingTurnIsSignalledInItsFormattedFormOnceTheTranscriptHasIt() = runBlocking {
+        server.enqueue(scriptedServer(listOf(turn(0, "hello", false, false)), listOf(turn(0, "hello world", true, false), turn(0, "Hello, world.", true, true))))
+        val (t, assembler) = connected("hello")
 
         var atSignal: String? = null
-        val termination = t.shutdown(2_500) { atSignal = assembler.finalText }
+        val termination = t.shutdown(2_500) { atSignal = synchronized(assembler) { assembler.finalText } }
 
         // Not at the unformatted turn, and not before the transcript holds the turn that closed it.
         assertEquals("Hello, world.", atSignal)
+        assertNotNull(termination)
+    }
+
+    @Test
+    fun anEarlierTurnsLateFormattedCopyDoesNotCloseTheTurnStillOpen() = runBlocking {
+        // Turn 0 ended at a pause (its formatted copy still on the way) and turn 1 is being spoken at the release.
+        val audio = listOf(turn(0, "first part", true, false), turn(1, "and", false, false))
+        val force = listOf(turn(0, "First part.", true, true), turn(1, "and the rest", true, false), turn(1, "And the rest.", true, true))
+        server.enqueue(scriptedServer(audio, force))
+        val (t, assembler) = connected("first part and")
+
+        var atSignal: String? = null
+        t.shutdown(2_500) { atSignal = synchronized(assembler) { assembler.finalText } }
+
+        assertEquals("First part. And the rest.", atSignal)
+    }
+
+    @Test
+    fun withNoTurnOpenAtTheReleaseTheCallerWaitsForTheSummary() = runBlocking {
+        // The turn had closed (its formatted copy comes after the release): the client cannot tell a finished
+        // transcript from a server still behind.
+        server.enqueue(scriptedServer(listOf(turn(0, "all said", true, false)), listOf(turn(0, "All said.", true, true))))
+        val (t, _) = connected("all said")
+
+        var signalled: Boolean? = null
+        val termination = t.shutdown(2_500) { signalled = true }
+
+        assertNull(signalled)
         assertNotNull(termination)
     }
 }

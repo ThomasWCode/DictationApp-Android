@@ -39,6 +39,12 @@ class AssemblyAiStreamingTranscriber(
 
     @Volatile private var hasOpenTurn = false
 
+    /** The latest turn's order: with [hasOpenTurn], the turn still being spoken. */
+    @Volatile private var lastTurnOrder = -1
+
+    /** Only an end of turn this late in the order answers the ForceEndpoint (see [shutdown]). */
+    @Volatile private var closingTurnFrom = Int.MIN_VALUE
+
     @Volatile private var closing = false
 
     @Volatile private var open = false
@@ -116,13 +122,18 @@ class AssemblyAiStreamingTranscriber(
                 ws.send(ByteArray(AudioFrame.SAMPLE_RATE * 2 * SILENCE_TAIL_MS / 1000).toByteString())
 
                 // 2. ForceEndpoint and wait for the closing Turn.
+                // The server handles ForceEndpoint after every frame sent before it, so the end of the turn open now
+                // covers all the speech. An earlier turn's end (its formatted copy, late) does not: it is not waited for.
+                // With no turn open the client cannot tell a finished transcript from a server still catching up, so the
+                // caller is not told the turns are closed and waits for the summary.
                 val hadOpenTurn = hasOpenTurn
+                closingTurnFrom = if (hadOpenTurn) lastTurnOrder else Int.MIN_VALUE
                 val eot = CompletableDeferred<Boolean>()
                 endOfTurn = eot
                 ws.send("""{"type":"ForceEndpoint"}""")
                 if (withTimeoutOrNull(if (hadOpenTurn) END_OF_TURN_WAIT_OPEN_MS else END_OF_TURN_WAIT_CLOSED_MS) { runCatching { eot.await() }.getOrNull() } == null) {
                     logger.info("No end_of_turn after ForceEndpoint within budget (open turn: $hadOpenTurn)")
-                } else {
+                } else if (hadOpenTurn) {
                     // The closing turn is in: the transcript is whole, and the caller need not wait for the summary.
                     onTurnsClosed?.invoke()
                 }
@@ -177,10 +188,11 @@ class AssemblyAiStreamingTranscriber(
             is TurnMessage -> {
                 logger.debug("Turn ${msg.turnOrder} eot=${msg.endOfTurn} fmt=${msg.turnIsFormatted} chars=${msg.bestText.length}")
                 hasOpenTurn = !msg.endOfTurn
+                lastTurnOrder = msg.turnOrder
                 // The turn reaches the transcript first: whoever waits for the closing turn then reads it whole. With
                 // formatted turns, the closing turn counts in its formatted form, which follows the unformatted one.
                 onTurn?.invoke(msg)
-                if (msg.endOfTurn && (msg.turnIsFormatted || !formatTurns)) endOfTurn?.complete(true)
+                if (msg.endOfTurn && (msg.turnIsFormatted || !formatTurns) && msg.turnOrder >= closingTurnFrom) endOfTurn?.complete(true)
             }
             is TerminationMessage -> {
                 logger.info("Session ended: audio ${msg.audioDurationSeconds}s, session ${msg.sessionDurationSeconds}s")

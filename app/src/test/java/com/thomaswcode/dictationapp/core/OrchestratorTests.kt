@@ -138,6 +138,9 @@ class FakeTranscriber(private val autoConnect: Boolean = false, private val auto
     /** The billed session length the Termination summary reports (0: not reported). */
     @Volatile var sessionSeconds = 0.0
 
+    /** The audio the Termination summary says was processed. */
+    @Volatile var processedSeconds = 3.0
+
     /** When set, connecting ends in a TimeoutCancellationException, as a withTimeout around it does. */
     @Volatile var connectTimesOut = false
 
@@ -168,7 +171,7 @@ class FakeTranscriber(private val autoConnect: Boolean = false, private val auto
             return null
         }
 
-        return if (sendTermination) TerminationMessage(audioDurationSeconds = 3.0, sessionDurationSeconds = sessionSeconds) else null
+        return if (sendTermination) TerminationMessage(audioDurationSeconds = processedSeconds, sessionDurationSeconds = sessionSeconds) else null
     }
 
     override fun abort() {
@@ -729,6 +732,25 @@ class DictationOrchestratorTest {
         assertEquals("HELLO. WORLD.", inserter.inserted.single().first)
         assertEquals("Hello. World.", history.records.single().rawTranscript)
         assertTrue(scheduledRetries.isEmpty())
+    }
+
+    @Test
+    fun aBacklogTheServerDidNotProcessIsSavedForARetryNotInserted() {
+        start()
+        orchestrator.press()
+        waitForArmed()
+        repeat(20) { capture.emit((it + 1).toByte()) } // 2 s said while offline
+        transcriber.failConnect(IOException("no network"))
+        waitFor("offline shown") { hub.current.streamOffline }
+        // The connection comes back at the release: the 2 s go out at once, and the summary says only 0.2 s was processed.
+        transcriberFactory = { FakeTranscriber(autoTurnText = "Only the start.").apply { processedSeconds = 0.2 } }
+        orchestrator.release()
+        waitFor("reconnecting") { transcribers.size == 2 }
+        transcribers.last().completeConnect()
+        waitForIdleSession()
+        assertTrue(inserter.inserted.isEmpty())
+        assertEquals(RecordStatus.Failed, history.records.single().status)
+        assertTrue(history.records.single().failureReason!!.contains("catch up"))
     }
 
     @Test

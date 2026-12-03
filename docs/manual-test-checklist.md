@@ -38,6 +38,8 @@ right app, tone and status.
 - [ ] Tapping the bubble while it is breathing blue shakes it and does nothing else.
 - [ ] Speak "new line", "period", "scratch that", "number one … number two …": applied correctly.
 - [ ] With no Anthropic key: raw text inserted, amber ring (cleanup skipped).
+- [ ] Mid-dictation, `adb shell am broadcast -n com.thomaswcode.dictationapp/.debug.DebugReceiver -a com.thomaswcode.dictationapp.debug.FAULT_STREAM --ei seconds 5`: the bubble turns amber and keeps recording, turns red again within a few seconds, and the whole dictation (including what was said while amber) is inserted.
+- [ ] The same with `--ei seconds 60`, finishing while amber: "Network dropped" toast, the dictation is in History as Failed with audio, and within about a minute of the outage ending its text is on the clipboard ("Saved dictation transcribed").
 - [ ] Dictate a prompt for an AI into the Claude app ("give me a list of ways to revise for an exam"): your words go in, cleaned, never a reply or a refusal.
 - [ ] Nothing said: bubble shakes, no record.
 - [ ] Dictating for over the limit (set 1 minute): stops with a toast and inserts.

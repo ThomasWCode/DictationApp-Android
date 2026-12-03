@@ -176,7 +176,8 @@ class LlmPostProcessor(
                         val elapsed = (System.nanoTime() - started) / 1_000_000
                         lastCallAt = System.nanoTime()
                         logger.info("LLM cleanup via $model in $elapsed ms (level=${request.level}, tone=${request.tone}, pauses=$pauseMarkers, stop=${stop ?: "none"}, tokens=${parsed.inputTokens}+${parsed.outputTokens}, cache read ${parsed.cacheRead} write ${parsed.cacheWrite})")
-                        return@withTimeout PostProcessResult(validation.text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem, parsed.cacheRead, parsed.cacheWrite)
+                        val text = if (request.concise) PromptBuilder.lowercaseAbbreviations(validation.text) else validation.text
+                        return@withTimeout PostProcessResult(text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem, parsed.cacheRead, parsed.cacheWrite)
                     } catch (e: AnthropicServiceException) {
                         val code = e.statusCode()
                         val body = runCatching { e.body().toString() }.getOrNull()

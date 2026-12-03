@@ -170,7 +170,14 @@ class PromptBuilderTest {
         val casual = PromptBuilder.buildSystemPrompt(ctx(CleanupLevel.Medium, Tone.Casual).copy(concise = true))
         assertTrue(casual.contains("\"evening\" -> \"eve\""))
         assertTrue(casual.contains("Saturday eve?"))
+        assertTrue(casual.contains("\"you\", not \"u\""))
     }
+
+    @Test
+    fun shortenedAbbreviationsAreAlwaysLowercase() = assertEquals(
+        "btw, the train is late. tbh I'm glad. omg! Bob and Tbilisi stay.",
+        PromptBuilder.lowercaseAbbreviations("Btw, the train is late. TBH I'm glad. OMG! Bob and Tbilisi stay."),
+    )
 
     /**
      * The golden copy of the prompt, word for word, shared with the Windows app's test: a change to the wording shows up

@@ -288,6 +288,12 @@ class OutputValidatorTest {
     }
 
     @Test
+    fun aTranscriptThatAlreadyAbbreviatesOrNamesEveStillMatches() {
+        val raw = "um so Eve texted omg omg omg back to Eve"
+        assertTrue(OutputValidator.validate(raw, "Eve texted omg omg omg back to Eve.", concise = true).isValid)
+    }
+
+    @Test
     fun anAnswerToAShortInputIsStillCaughtByItsWords() =
         assertFalse(OutputValidator.validate("hi", "Hello there, how are you doing today?").isValid)
 

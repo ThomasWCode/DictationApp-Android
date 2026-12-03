@@ -68,8 +68,9 @@ object OutputValidator {
             return ValidationResult(false, text, "too-short:" + String.format(Locale.ROOT, "%.2f", ratio))
         }
 
-        // Shortened, the speaker's "oh my god" may come back as "omg": compared as the words it stands for.
-        val overlap = wordOverlap(rawInput, if (concise) expandShortenings(text) else text)
+        // Shortened, the speaker's "oh my god" may come back as "omg": both sides are compared written out, so a
+        // transcript that already says "omg" or names Eve still matches itself.
+        val overlap = if (concise) wordOverlap(expandShortenings(rawInput), expandShortenings(text)) else wordOverlap(rawInput, text)
         if (overlap != null && overlap < MIN_WORD_OVERLAP) {
             return ValidationResult(false, text, "not-the-transcript:" + String.format(Locale.ROOT, "%.2f", overlap))
         }

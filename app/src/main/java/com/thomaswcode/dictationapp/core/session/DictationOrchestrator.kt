@@ -365,6 +365,14 @@ class DictationOrchestrator(
             // A socket fault after the last frame went out: without a Termination summary the transcript may be missing
             // its tail, so it is kept for a retry rather than inserted.
             if (termination == null && ended.fault.isCompleted) return saveForRetry(s, record, capture, sink, t, ended.fault.await())
+            // A connection that came back late was sent the outage's audio at network speed, faster than the server works
+            // through it: unless its summary shows all of that audio processed, the end of the transcript may be missing.
+            if (ended.backlogMs > BACKLOG_TOLERANCE_MS) {
+                val processedMs = termination?.audioDurationSeconds?.let { (it * 1000).toLong() }
+                if (processedMs == null || processedMs + BACKLOG_TOLERANCE_MS < ended.segmentAudioMs) {
+                    return saveForRetry(s, record, capture, sink, t, IOException("The transcriber could not catch up with the audio sent after the connection came back"))
+                }
+            }
             // Audio sent again after a long outage could not all be kept: words may be missing, so the whole recording
             // is transcribed again instead.
             if (s.lostAudio) return saveForRetry(s, record, capture, sink, t, IOException("The connection was down too long to send the recording again"))
@@ -476,6 +484,8 @@ class DictationOrchestrator(
         var backoff = RECONNECT_FIRST_DELAY_MS
         var lastError: Throwable? = null
         while (true) {
+            // While no connection takes the frames, they go into the bounded buffer, not an unbounded queue.
+            s.drainToKept()
             val budget = s.reconnectBudgetMs(clock())
             if (budget != null && budget <= 0) return StreamEnd.Lost(lastError ?: TimeoutException("No connection"))
             val t = transcribers.create()
@@ -515,7 +525,7 @@ class DictationOrchestrator(
                 continue
             }
 
-            segmentStartMs = s.startSegment()
+            segmentStartMs = s.startSegment(clock())
             if (s.connections == 1) {
                 s.mark("begin")
                 logger.info("Connect latency ${t.connectLatencyMs ?: -1} ms")
@@ -531,7 +541,7 @@ class DictationOrchestrator(
                 hub.update { it.copy(streamOffline = false) }
             }
             backoff = RECONNECT_FIRST_DELAY_MS
-            if (sendAll(s, t, fault)) return StreamEnd.Drained(t, fault)
+            if (sendAll(s, t, fault)) return StreamEnd.Drained(t, fault, s.audioSentSinceSegmentMs(), s.backlogMs(clock()))
             lastError = fault.await()
             t.abort()
             goOffline(s, lastError)
@@ -931,7 +941,7 @@ class DictationOrchestrator(
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             logger.error("Retry of record $recordId failed", e)
-            record.failureReason = "retry: ${e.message}"
+            record.failureReason = (if (automatic) OFFLINE_REASON else "") + "retry: ${e.message}"
             runCatching { history.update(record) }
             val network = e is IOException || e is TimeoutException || e.cause is IOException
             if (!automatic) notifier.toast("Retry failed", e.message ?: e.javaClass.simpleName, ToastKind.Error)
@@ -965,7 +975,7 @@ class DictationOrchestrator(
         record.updatedAt = clock()
         if (transcript.termination == null) {
             logger.warn("Retry of record $recordId ended without a Termination summary; keeping the earlier transcript")
-            record.failureReason = "retry: the transcription did not finish"
+            record.failureReason = (if (automatic) OFFLINE_REASON else "") + "retry: the transcription did not finish"
             history.update(record)
             if (!automatic) notifier.toast("Retry failed", "The transcription did not finish. The recording is kept; try Retry again.", ToastKind.Warning)
             return RetryResult.TryLater
@@ -1063,7 +1073,11 @@ class DictationOrchestrator(
 
     /** How [stream] ended: every frame sent on [transcriber] (whose [fault] may still come), or no connection in time. */
     private sealed interface StreamEnd {
-        class Drained(val transcriber: StreamingTranscriber, val fault: CompletableDeferred<Throwable>) : StreamEnd
+        /**
+         * [segmentAudioMs]: the audio this connection was sent; [backlogMs]: how much of it the server had not yet been
+         * able to process when the last frame went out (it keeps up with about 1.25x real time).
+         */
+        class Drained(val transcriber: StreamingTranscriber, val fault: CompletableDeferred<Throwable>, val segmentAudioMs: Long, val backlogMs: Long) : StreamEnd
 
         class Lost(val error: Throwable) : StreamEnd
     }
@@ -1189,13 +1203,30 @@ class DictationOrchestrator(
          * A connection was made: returns where its audio starts in the recording. A reconnection sends the kept frames
          * again, so the transcript drops its open turn (heard again) and numbers the new session's turns after the closed ones.
          */
-        fun startSegment(): Long = synchronized(kept) {
+        fun startSegment(now: Long): Long = synchronized(kept) {
             connections++
-            if (connections > 1) {
-                assembler.startSegment()
-                if (keptOverflowed) lostAudio = true
-            }
-            kept.firstOrNull()?.first ?: (sentBytes * 1000 / BYTES_PER_SECOND)
+            if (connections > 1) assembler.startSegment()
+            // Audio dropped from the buffer (an outage longer than it holds) never reaches this connection.
+            if (keptOverflowed) lostAudio = true
+            segmentConnectedAt = now
+            segmentStartMs = kept.firstOrNull()?.first ?: (sentBytes * 1000 / BYTES_PER_SECOND)
+            segmentStartMs
+        }
+
+        private var segmentConnectedAt = 0L
+        private var segmentStartMs = 0L
+
+        /** Frames waiting in the queue go into the bounded buffer (while no connection is taking them). */
+        fun drainToKept() {
+            while (true) keep(frames.tryReceive().getOrNull() ?: return)
+        }
+
+        /** The audio the current connection has been sent. */
+        fun audioSentSinceSegmentMs(): Long = synchronized(kept) { sentBytes * 1000 / BYTES_PER_SECOND - segmentStartMs }
+
+        /** What the current connection was sent beyond what the server can have processed by [now] (about 1.25x real time). */
+        fun backlogMs(now: Long): Long = synchronized(kept) {
+            (audioSentSinceSegmentMs() - (1.25 * (now - segmentConnectedAt)).toLong()).coerceAtLeast(0)
         }
 
         /** Notes when a phase was reached, for the one timing line logged per dictation (no text). */
@@ -1252,6 +1283,9 @@ class DictationOrchestrator(
 
         /** Failure reason of a dictation saved for a retry because the network let it down. */
         const val OFFLINE_REASON = "Offline: "
+
+        /** Audio a connection may still have to process when the dictation finishes without the summary being checked. */
+        const val BACKLOG_TOLERANCE_MS = 1_500L
 
         /** An automatic retry copies its text only within this long of the dictation's end; later it goes to History alone. */
         const val AUTO_COPY_WINDOW_MS = 90_000L

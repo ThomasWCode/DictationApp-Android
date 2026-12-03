@@ -7,6 +7,7 @@ import com.thomaswcode.dictationapp.core.audio.WavFileSink
 import com.thomaswcode.dictationapp.core.cleanup.LlmPostProcessor
 import com.thomaswcode.dictationapp.core.cleanup.PassthroughPostProcessor
 import com.thomaswcode.dictationapp.core.cleanup.PostProcessorRouter
+import com.thomaswcode.dictationapp.core.cleanup.SdkAnthropicClients
 import com.thomaswcode.dictationapp.core.insertion.ToastKind
 import com.thomaswcode.dictationapp.core.session.DictationOrchestrator
 import com.thomaswcode.dictationapp.core.session.StatusHub
@@ -62,7 +63,7 @@ class AppGraph(val app: Application) {
     val hub = StatusHub()
     val clipboard = AndroidClipboard(app)
     val bridge = AccessibilityBridge(clipboard, logger)
-    val llm = LlmPostProcessor(http, keys, { settings.current }, logger)
+    val llm = LlmPostProcessor(SdkAnthropicClients, keys, { settings.current }, logger)
     /** When this process started: recordings last written before it were left by an earlier run. */
     private val startedAt = System.currentTimeMillis()
     val retention = HistoryRetention(history, settings, paths, logger, notifier = notifier, runStartedAt = startedAt)

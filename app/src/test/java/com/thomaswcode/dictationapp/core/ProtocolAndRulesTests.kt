@@ -425,7 +425,7 @@ class CostAndRetentionTest {
         assertEquals(0.45, CostEstimator.sttCost("universal-3-5-pro", 3600.0), 1e-9)
         assertEquals(0.15, CostEstimator.sttCost("universal-streaming", 3600.0), 1e-9)
         assertEquals(0.000125, CostEstimator.sttCost("universal-3-5-pro", 1.0), 1e-9)
-        assertEquals(0.0, CostEstimator.llmCost("openai/gpt-oss-120b", 1000, 100), 0.0)
+        assertEquals(0.00015, CostEstimator.llmCost("claude-haiku-5-5", 1000, 100), 1e-9)
         assertEquals(0.0, CostEstimator.llmCost("unknown", 1000, 100), 0.0)
     }
 

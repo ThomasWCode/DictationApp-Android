@@ -70,7 +70,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.thomaswcode.dictationapp.BuildConfig
 import com.thomaswcode.dictationapp.core.cleanup.CleanupLevel
-import com.thomaswcode.dictationapp.core.cleanup.LlmPostProcessor
 import com.thomaswcode.dictationapp.core.cleanup.Tone
 import com.thomaswcode.dictationapp.core.cleanup.await
 import com.thomaswcode.dictationapp.core.history.HistoryStats
@@ -82,15 +81,7 @@ import com.thomaswcode.dictationapp.platform.audio.InputDevices
 import com.thomaswcode.dictationapp.platform.audio.MicrophoneCapture
 import com.thomaswcode.dictationapp.platform.overlay.BubbleView
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.addJsonObject
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -110,7 +101,7 @@ fun SettingsScreen(nav: NavHostController) {
 
         SectionHeader("Services")
         Panel {
-            NavRow(Icons.Rounded.Key, "API & models", listOf(if (s.hasApiKey) "AssemblyAI key stored" else "No AssemblyAI key", if (s.hasGroqKey) "Groq key stored" else "no Groq key").joinToString(" · ")) { nav.navigate(Routes.API) }
+            NavRow(Icons.Rounded.Key, "API & models", listOf(if (s.hasApiKey) "AssemblyAI key stored" else "No AssemblyAI key", if (s.hasAnthropicKey) "Anthropic key stored" else "no Anthropic key").joinToString(" · ")) { nav.navigate(Routes.API) }
             NavRow(Icons.Rounded.GraphicEq, "Audio", "Microphone and level test") { nav.navigate(Routes.AUDIO) }
             NavRow(Icons.Rounded.Tune, "General", "Insertion, dictation limit (${s.maxDictationMinutes} min), language") { nav.navigate(Routes.GENERAL) }
             NavRow(Icons.Rounded.PrivacyTip, "History & privacy", "Keep text ${s.historyRetention.label.lowercase()}, audio ${s.audioRetention.label.lowercase()}") { nav.navigate(Routes.PRIVACY) }
@@ -399,7 +390,7 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
     val s by graph.settings.flow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var assemblyKey by remember { mutableStateOf("") }
-    var groqKey by remember { mutableStateOf("") }
+    var anthropicKey by remember { mutableStateOf("") }
     var testResult by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     var baseUrl by remember(s.llmBaseUrl) { mutableStateOf(s.llmBaseUrl) }
@@ -424,21 +415,21 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
         }
         Hint("Used only for streaming speech-to-text. Stored encrypted with a key held in the Android Keystore.")
 
-        SectionHeader("Groq key (cleanup and tone)")
+        SectionHeader("Anthropic key (cleanup and tone)")
         Panel {
             KeyEditor(
-                value = groqKey,
-                onValue = { groqKey = it },
-                stored = s.hasGroqKey,
-                placeholder = "Paste your Groq API key",
+                value = anthropicKey,
+                onValue = { anthropicKey = it },
+                stored = s.hasAnthropicKey,
+                placeholder = "Paste your Anthropic API key",
                 onSave = {
-                    val protected = graph.secrets.protect(groqKey.trim())
-                    if (graph.settings.update { it.copy(groqApiKeyProtected = protected) }.groqApiKeyProtected == protected) groqKey = ""
+                    val protected = graph.secrets.protect(anthropicKey.trim())
+                    if (graph.settings.update { it.copy(anthropicApiKeyProtected = protected) }.anthropicApiKeyProtected == protected) anthropicKey = ""
                 },
-                onRemove = { graph.settings.update { it.copy(groqApiKeyProtected = null) } },
+                onRemove = { graph.settings.update { it.copy(anthropicApiKeyProtected = null) } },
             )
         }
-        Hint("A free Groq account is enough: the default models are all on the free tier. Without a Groq key the raw transcript is inserted.")
+        Hint("From the Claude Console (console.anthropic.com). Cleanup with Claude Haiku 5.5 costs about $0.0001 a dictation. Without a key the raw transcript is inserted.")
 
         Buttons {
             Button(enabled = !testing, onClick = {
@@ -448,8 +439,7 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
                     testResult = testKeys(
                         graph,
                         assemblyKey.trim().ifEmpty { graph.keys.assemblyAiKey().orEmpty() },
-                        groqKey.trim().ifEmpty { graph.keys.llmKey().orEmpty() },
-                        baseUrl,
+                        anthropicKey.trim().ifEmpty { graph.keys.llmKey().orEmpty() },
                         model,
                         fallbacks,
                     )
@@ -488,7 +478,7 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
                 }
             }
         }
-        Hint("Models are tried in order when one is rate-limited (Groq free tier: about 1000 requests a day and 8000 tokens a minute per model). Defaults: openai/gpt-oss-120b, then qwen/qwen3.8-27b, then openai/gpt-oss-20b. Any OpenAI-compatible endpoint works.")
+        Hint("Models are tried in order when one fails, is overloaded or is rate-limited. Default: claude-haiku-5-5 with no fallbacks; any Claude model ID works (for example claude-sonnet-5-5). The endpoint is Anthropic's API unless you point it at a proxy.")
     }
 }
 
@@ -512,12 +502,12 @@ private fun KeyEditor(value: String, onValue: (String) -> Unit, stored: Boolean,
 }
 
 /**
- * Mirrors Windows' "Test keys": a streaming token proves the AssemblyAI key, and a tiny completion with every model of
- * the chain proves the Groq key and each model together, so a fallback that would fail (retired, not allowed for the
- * key) is found now rather than mid-dictation.
+ * Mirrors Windows' "Test keys": a streaming token proves the AssemblyAI key, and a tiny message to every model of the
+ * chain proves the Anthropic key and each model together, so a fallback that would fail (retired, not allowed for the
+ * key) is found now rather than mid-dictation. The saved cleanup endpoint is used.
  */
-private suspend fun testKeys(graph: com.thomaswcode.dictationapp.AppGraph, assemblyKey: String, groqKey: String, baseUrl: String, model: String, fallbacks: String): String {
-    if (assemblyKey.isEmpty() && groqKey.isEmpty()) return "Enter at least one key first."
+private suspend fun testKeys(graph: com.thomaswcode.dictationapp.AppGraph, assemblyKey: String, anthropicKey: String, model: String, fallbacks: String): String {
+    if (assemblyKey.isEmpty() && anthropicKey.isEmpty()) return "Enter at least one key first."
     val parts = mutableListOf<String>()
     try {
         if (assemblyKey.isEmpty()) {
@@ -527,42 +517,19 @@ private suspend fun testKeys(graph: com.thomaswcode.dictationapp.AppGraph, assem
             graph.http.newCall(req).await().use { parts += if (it.isSuccessful) "AssemblyAI: OK." else "AssemblyAI: rejected (HTTP ${it.code})." }
         }
 
-        if (groqKey.isEmpty()) {
-            parts += "Groq: no key (cleanup falls back to raw text)."
+        if (anthropicKey.isEmpty()) {
+            parts += "Anthropic: no key (cleanup falls back to raw text)."
         } else {
-            val base = baseUrl.trim().ifEmpty { AppSettings.DEFAULT_LLM_BASE_URL }.trimEnd('/') + "/"
             val primary = model.trim().ifEmpty { AppSettings.DEFAULT_LLM_MODEL }
             val chain = (listOf(primary) + fallbacks.split(',').map { it.trim() }.filter { it.isNotEmpty() }).distinctBy { it.lowercase() }
             val results = mutableListOf<String>()
             for (m in chain) {
-                val body: JsonObject = buildJsonObject {
-                    put("model", m)
-                    putJsonArray("messages") {
-                        addJsonObject {
-                            put("role", "user")
-                            put("content", "Reply OK")
-                        }
-                    }
-                    put("max_tokens", 8)
-                    LlmPostProcessor.reasoningEffortFor(m)?.let { put("reasoning_effort", JsonPrimitive(it)) }
-                }
-                val req = Request.Builder().url(base + "chat/completions").header("Authorization", "Bearer $groqKey")
-                    .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-                val code = graph.http.newCall(req).await().use { resp ->
-                    results += if (resp.isSuccessful) "$m OK" else "$m: " + when (resp.code) {
-                        401 -> "key rejected"
-                        403 -> "this key may not use the model (allow it in the Groq console, or pick another)"
-                        404 -> "model not found or retired; pick one from the free tier"
-                        429 -> "rate limited (the free tier caps requests and tokens per minute and per day); try again later"
-                        else -> "HTTP ${resp.code} ${resp.body?.string().orEmpty().take(100)}"
-                    }
-                    resp.code
-                }
-
-                if (code == 401) break // the key itself is rejected: every other model would say the same
+                val probe = graph.llm.probe(anthropicKey, m)
+                results += if (probe.code == 200) "$m OK" else "$m: ${probe.text}"
+                if (probe.code == 401) break // the key itself is rejected: every other model would say the same
             }
 
-            parts += "Groq: " + results.joinToString("; ") + "."
+            parts += "Anthropic: " + results.joinToString("; ") + "."
         }
     } catch (e: Exception) {
         parts += "Test failed: ${e.message}"
@@ -715,7 +682,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 Text("Version ${BuildConfig.VERSION_NAME} (${if (BuildConfig.DEBUG) "debug build" else "release build"})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Wispr Flow–style dictation on AssemblyAI streaming with Groq cleanup, ported from the Windows app. Settings and history live in the app's private storage.",
+                    "Wispr Flow–style dictation on AssemblyAI streaming with Claude cleanup, ported from the Windows app. Settings and history live in the app's private storage.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

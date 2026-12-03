@@ -7,6 +7,7 @@ import com.thomaswcode.dictationapp.core.audio.WavReplayAudioCapture
 import com.thomaswcode.dictationapp.core.cleanup.CleanupLevel
 import com.thomaswcode.dictationapp.core.cleanup.LlmPostProcessor
 import com.thomaswcode.dictationapp.core.cleanup.PostProcessRequest
+import com.thomaswcode.dictationapp.core.cleanup.SdkAnthropicClients
 import com.thomaswcode.dictationapp.core.cleanup.Tone
 import com.thomaswcode.dictationapp.core.dictionary.DictionaryTerm
 import com.thomaswcode.dictationapp.core.history.RetentionPolicy
@@ -20,7 +21,6 @@ import com.thomaswcode.dictationapp.core.settings.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -45,16 +45,15 @@ class FixedSettings(initial: AppSettings) : SettingsStore {
     override fun update(transform: (AppSettings) -> AppSettings): AppSettings = transform(state.value).also { state.value = it }
 }
 
-class StaticKeys(private val assembly: String? = "aai", private val llm: String? = "gsk_test") : ApiKeyProvider {
+class StaticKeys(private val assembly: String? = "aai", private val llm: String? = "sk-ant-test") : ApiKeyProvider {
     override fun assemblyAiKey() = assembly
 
     override fun llmKey() = llm
 }
 
-/** Ported from the Windows LlmPostProcessorTests, with MockWebServer in place of a scripted HttpMessageHandler. */
+/** Ported from the Windows LlmPostProcessorTests, with MockWebServer standing in for Anthropic's Messages API. */
 class LlmPostProcessorTest {
     private val server = MockWebServer()
-    private val client = OkHttpClient()
     private val request = PostProcessRequest(CleanupLevel.Medium, Tone.Formal, listOf("LSHTM"), "Gmail", null, "This is an email.")
     private val raw = "so um I think we should ship on tuesday"
 
@@ -65,24 +64,29 @@ class LlmPostProcessorTest {
     fun stop() = server.shutdown()
 
     private fun settings(model: String = "a", fallbacks: List<String> = listOf("b", "c")) =
-        FixedSettings(AppSettings(llmBaseUrl = server.url("/v1/").toString(), llmModel = model, llmFallbackModels = fallbacks))
+        FixedSettings(AppSettings(llmBaseUrl = server.url("/").toString(), llmModel = model, llmFallbackModels = fallbacks))
 
     private fun processor(s: SettingsStore = settings(), keys: ApiKeyProvider = StaticKeys(), perAttempt: Long = 4_000, total: Long = 8_000) =
-        LlmPostProcessor(client, keys, { s.current }, NoLogger, perAttempt, total)
+        LlmPostProcessor(SdkAnthropicClients, keys, { s.current }, NoLogger, perAttempt, total)
 
-    private fun ok(content: String) = MockResponse().setBody(
-        """{"choices":[{"message":{"role":"assistant","content":${kotlinx.serialization.json.JsonPrimitive(content)}}}],"usage":{"prompt_tokens":100,"completion_tokens":12}}""",
-    )
+    private fun message(content: String, stop: String = "end_turn", input: Int = 100, output: Int = 12) = MockResponse()
+        .setHeader("Content-Type", "application/json")
+        .setBody(
+            """{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":${kotlinx.serialization.json.JsonPrimitive(content)}}],""" +
+                """"stop_reason":"$stop","stop_sequence":null,"usage":{"input_tokens":$input,"output_tokens":$output}}""",
+        )
 
-    private fun finished(content: String, finish: String) = MockResponse().setBody(
-        """{"choices":[{"message":{"role":"assistant","content":${kotlinx.serialization.json.JsonPrimitive(content)}},"finish_reason":"$finish"}],"usage":{"prompt_tokens":100,"completion_tokens":200}}""",
-    )
+    private fun ok(content: String) = message(content)
+
+    private fun error(code: Int, type: String, text: String = "x") = MockResponse().setResponseCode(code)
+        .setHeader("Content-Type", "application/json")
+        .setBody("""{"type":"error","error":{"type":"$type","message":"$text"}}""")
 
     @Test
     fun anAnswerCutOffAtTheTokenLimitIsNotUsedAndTheNextModelIsTried() = runBlocking {
-        // Half the text passes the length check, so only finish_reason shows it is incomplete.
-        server.enqueue(finished("So I think we should", "length"))
-        server.enqueue(finished("So I think we should ship on Tuesday.", "stop"))
+        // Half the text passes the length check, so only the stop reason shows it is incomplete.
+        server.enqueue(message("So I think we should", "max_tokens"))
+        server.enqueue(message("So I think we should ship on Tuesday."))
         val result = processor().process(raw, request)
         assertTrue(result.applied)
         assertEquals("b", result.model)
@@ -91,16 +95,35 @@ class LlmPostProcessorTest {
 
     @Test
     fun whenEveryModelIsCutOffTheRawTextIsUsedAndTheTrailKept() = runBlocking {
-        repeat(3) { server.enqueue(finished("So I think we", "length")) }
+        repeat(3) { server.enqueue(message("So I think we", "max_tokens")) }
         val result = processor().process(raw, request)
         assertFalse(result.applied)
-        assertEquals("a:incomplete-length; b:incomplete-length; c:incomplete-length", result.failureReason)
+        assertEquals("a:incomplete-max_tokens; b:incomplete-max_tokens; c:incomplete-max_tokens", result.failureReason)
         assertNull(result.configurationProblem)
     }
 
     @Test
+    fun aRefusalStopIsNeverInsertedAndTheNextModelIsTried() = runBlocking {
+        server.enqueue(message("", "refusal"))
+        server.enqueue(ok("I think we should ship on Tuesday."))
+        val result = processor().process(raw, request)
+        assertTrue(result.applied)
+        assertEquals("b", result.model)
+    }
+
+    @Test
+    fun aReplyToADictatedPromptIsRejectedAndTheWordsKept() = runBlocking {
+        val prompt = "give me a list of the um the best ways to revise for an exam in two weeks"
+        repeat(3) { server.enqueue(ok("I'm sorry, but I can't help with that here. My role is limited to cleaning up dictated text.")) }
+        val result = processor().process(prompt, request)
+        assertFalse(result.applied)
+        assertEquals(prompt.replaceFirstChar { it.uppercase() }, result.text)
+        assertTrue(result.failureReason!!, result.failureReason!!.startsWith("a:invalid-banned-prefix"))
+    }
+
+    @Test
     fun aModelTheKeyMayNotUseMovesToTheNextAndIsReported() = runBlocking {
-        server.enqueue(MockResponse().setResponseCode(403).setBody("{\"error\":{\"message\":\"model blocked\"}}"))
+        server.enqueue(error(403, "permission_error", "model blocked"))
         server.enqueue(ok("I think we should ship on Tuesday."))
         val result = processor().process(raw, request)
         assertTrue(result.applied)
@@ -109,31 +132,45 @@ class LlmPostProcessorTest {
     }
 
     @Test
-    fun aRetiredModelIsAConfigurationProblemButARateLimitIsNot() = runBlocking {
-        server.enqueue(MockResponse().setResponseCode(400).setBody("{\"error\":{\"code\":\"model_decommissioned\",\"message\":\"The model a has been decommissioned\"}}"))
+    fun anUnknownModelIsAConfigurationProblemButOverloadIsNot() = runBlocking {
+        server.enqueue(error(404, "not_found_error", "model: a"))
         server.enqueue(ok("I think we should ship on Tuesday."))
         assertTrue(processor().process(raw, request).configurationProblem!!.contains("a is not available"))
 
-        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":{\"message\":\"Rate limit reached\"}}"))
+        server.enqueue(error(529, "overloaded_error", "Overloaded"))
         server.enqueue(ok("I think we should ship on Tuesday."))
         assertNull(processor().process(raw, request).configurationProblem)
     }
 
     @Test
-    fun callsWithBearerKeyAndReturnsCleanedText() = runBlocking {
+    fun callsTheMessagesApiWithTheKeyAndReturnsCleanedText() = runBlocking {
         server.enqueue(ok("I think we should ship on Tuesday."))
-        val result = processor(settings(model = "qwen/qwen3.8-27b")).process(raw, request)
+        val result = processor(settings(model = "claude-haiku-5-5")).process(raw, request)
         assertTrue(result.applied)
         assertEquals("I think we should ship on Tuesday.", result.text)
-        assertEquals("qwen/qwen3.8-27b", result.model)
+        assertEquals("claude-haiku-5-5", result.model)
         assertEquals(100, result.promptTokens)
         val call = server.takeRequest()
-        assertEquals("Bearer gsk_test", call.getHeader("Authorization"))
-        assertEquals("/v1/chat/completions", call.path)
+        // The SDK sends the key as a bearer token (API version 2026-10-21) or, on older versions, as x-api-key.
+        assertEquals("sk-ant-test", call.getHeader("x-api-key") ?: call.getHeader("Authorization")?.removePrefix("Bearer "))
+        assertNotNull(call.getHeader("anthropic-version"))
+        assertEquals("/v1/messages", call.path)
         val body = call.body.readUtf8()
-        assertTrue(body, body.contains("\"temperature\":0.1"))
+        // Haiku 5.5 rejects temperature with a 400; thinking off and effort low keep it fast.
+        assertFalse(body, body.contains("temperature"))
+        assertTrue(body, body.contains("\"thinking\":{\"type\":\"disabled\"}"))
+        assertTrue(body, body.contains("\"effort\":\"low\""))
         assertTrue(body.contains("LSHTM"))
-        assertFalse(body.contains("reasoning_effort"))
+        // The transcript is data in tags, never a bare request the model could answer.
+        assertTrue(body, body.contains("<transcript>\\n$raw\\n</transcript>"))
+    }
+
+    @Test
+    fun eachModelIsAskedNotToThinkInTheWayItAccepts() {
+        assertEquals(LlmPostProcessor.Companion.Thinking.Disabled, LlmPostProcessor.thinkingFor("claude-haiku-5-5"))
+        assertEquals(LlmPostProcessor.Companion.Thinking.BetweenTools, LlmPostProcessor.thinkingFor("claude-sonnet-5-5"))
+        assertEquals(LlmPostProcessor.Companion.Thinking.EffortOnly, LlmPostProcessor.thinkingFor("claude-opus-5-5"))
+        assertEquals(LlmPostProcessor.Companion.Thinking.Default, LlmPostProcessor.thinkingFor("claude-haiku-4-5"))
     }
 
     @Test
@@ -182,18 +219,9 @@ class LlmPostProcessorTest {
     }
 
     @Test
-    fun reasoningModelsAreAskedForLowEffort() = runBlocking {
-        server.enqueue(ok("I think we should ship on Tuesday."))
-        processor(settings(model = "openai/gpt-oss-120b")).process(raw, request)
-        assertTrue(server.takeRequest().body.readUtf8().contains("\"reasoning_effort\":\"low\""))
-        assertEquals("low", LlmPostProcessor.reasoningEffortFor("openai/gpt-oss-20b"))
-        assertNull(LlmPostProcessor.reasoningEffortFor("qwen/qwen3.8-27b"))
-    }
-
-    @Test
-    fun rateLimitMovesToTheNextModel() = runBlocking {
-        server.enqueue(MockResponse().setResponseCode(429))
-        server.enqueue(MockResponse().setResponseCode(503))
+    fun rateLimitAndOverloadMoveToTheNextModel() = runBlocking {
+        server.enqueue(error(429, "rate_limit_error"))
+        server.enqueue(error(529, "overloaded_error"))
         server.enqueue(ok("I think we should ship on Tuesday."))
         val result = processor().process(raw, request)
         assertTrue(result.applied)
@@ -203,12 +231,13 @@ class LlmPostProcessorTest {
 
     @Test
     fun unauthorizedStopsTheChainAndReturnsRaw() = runBlocking {
-        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(error(401, "authentication_error"))
         val result = processor().process("raw period", request)
         assertFalse(result.applied)
         assertEquals("Raw.", result.text)
         assertEquals(1, server.requestCount)
         assertTrue(result.failureReason!!.contains("http-401"))
+        assertTrue(result.configurationProblem!!.contains("Anthropic key was rejected"))
     }
 
     @Test
@@ -223,7 +252,7 @@ class LlmPostProcessorTest {
 
     @Test
     fun allModelsFailingReturnsNormalisedRawWithReason() = runBlocking {
-        repeat(3) { server.enqueue(MockResponse().setResponseCode(500)) }
+        repeat(3) { server.enqueue(error(500, "api_error")) }
         val result = processor().process("hello new line world", request)
         assertFalse(result.applied)
         assertEquals("Hello\nWorld", result.text)
@@ -254,6 +283,17 @@ class LlmPostProcessorTest {
         assertFalse(result.applied)
         assertEquals("Some words to clean up", result.text)
         assertEquals("total-timeout", result.failureReason)
+    }
+
+    @Test
+    fun probeSaysOkOrWhatWentWrong() = runBlocking {
+        server.enqueue(ok("OK"))
+        server.enqueue(error(404, "not_found_error", "model: nope"))
+        val p = processor()
+        assertEquals(200, p.probe("sk-ant-test", "claude-haiku-5-5").code)
+        val missing = p.probe("sk-ant-test", "nope")
+        assertEquals(404, missing.code)
+        assertTrue(missing.text.contains("not found"))
     }
 
     @Test
@@ -314,11 +354,11 @@ class SettingsStoreTest {
             )
         }
         val store = JsonSettingsStore(file, NoLogger)
-        assertEquals(2, store.current.schemaVersion)
+        assertEquals(AppSettings.CURRENT_SCHEMA, store.current.schemaVersion)
         // Seeds go (WhatsApp's tone/level changed, which does not count); customised seeds and user rules stay.
         assertEquals(listOf("com.Slack", "com.termux", "com.example.notes"), store.current.appRules.map { it.packageGlob })
         // Persisted, so the migration runs once.
-        assertTrue(file.readText().contains("\"schemaVersion\": 2"))
+        assertTrue(file.readText().contains("\"schemaVersion\": ${AppSettings.CURRENT_SCHEMA}"))
         assertFalse(file.readText().contains("com.whatsapp"))
     }
 
@@ -326,6 +366,21 @@ class SettingsStoreTest {
     fun schema2RulesAreNotMigratedAgain() {
         val file = File(tmp.root, "settings.json").apply { writeText("""{"schemaVersion":2,"appRules":[{"packageGlob":"com.whatsapp","tone":"Casual"}]}""") }
         assertEquals(listOf("com.whatsapp"), JsonSettingsStore(file, NoLogger).current.appRules.map { it.packageGlob })
+    }
+
+    @Test
+    fun schema3MovesCleanupFromGroqToAnthropic() {
+        val file = File(tmp.root, "settings.json").apply {
+            writeText("""{"schemaVersion":2,"groqApiKeyProtected":"old","llmBaseUrl":"https://api.groq.com/openai/v1/","llmModel":"openai/gpt-oss-120b","llmFallbackModels":["qwen/qwen3.8-27b"],"defaultTone":"Formal"}""")
+        }
+        val s = JsonSettingsStore(file, NoLogger).current
+        assertEquals(3, s.schemaVersion)
+        assertEquals("https://api.anthropic.com", s.llmBaseUrl)
+        assertEquals("claude-haiku-5-5", s.llmModel)
+        assertEquals(emptyList<String>(), s.llmFallbackModels)
+        assertFalse(s.hasAnthropicKey)
+        assertEquals(Tone.Formal, s.defaultTone)
+        assertFalse(file.readText().contains("groq"))
     }
 
     @Test
@@ -376,11 +431,11 @@ class SettingsStoreTest {
 
             override fun unprotect(protectedValue: String) = if (protectedValue.startsWith("enc:")) protectedValue.removePrefix("enc:").reversed() else null
         }
-        val store = FixedSettings(AppSettings(apiKeyProtected = secrets.protect(" aai-key "), groqApiKeyProtected = "garbage"))
+        val store = FixedSettings(AppSettings(apiKeyProtected = secrets.protect(" aai-key "), anthropicApiKeyProtected = "garbage"))
         val keys = SettingsApiKeyProvider(store, secrets)
         assertEquals("aai-key", keys.assemblyAiKey())
         assertNull(keys.llmKey())
-        store.update { it.copy(groqApiKeyProtected = null) }
+        store.update { it.copy(anthropicApiKeyProtected = null) }
         assertNull(keys.llmKey())
     }
 }

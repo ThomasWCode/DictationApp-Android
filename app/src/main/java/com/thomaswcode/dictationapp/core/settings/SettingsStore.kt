@@ -104,6 +104,13 @@ class JsonSettingsStore(
             s = s.copy(appRules = kept, schemaVersion = 2)
         }
 
+        if (s.schemaVersion < 3) {
+            // Cleanup moved from Groq to Anthropic: Groq's endpoint and model names mean nothing to the new API.
+            val d = AppSettings()
+            logger.info("Migrated settings to schema 3: cleanup endpoint and models reset for Anthropic")
+            s = s.copy(llmBaseUrl = d.llmBaseUrl, llmModel = d.llmModel, llmFallbackModels = d.llmFallbackModels, schemaVersion = 3)
+        }
+
         return s
     }
 
@@ -131,14 +138,14 @@ interface ApiKeyProvider {
     /** AssemblyAI key for streaming transcription. */
     fun assemblyAiKey(): String?
 
-    /** Groq (OpenAI-compatible) key for cleanup and tone. Null when cleanup is unavailable. */
+    /** Anthropic key for cleanup and tone. Null when cleanup is unavailable. */
     fun llmKey(): String?
 }
 
 class SettingsApiKeyProvider(private val settings: SettingsStore, private val secrets: SecretStore) : ApiKeyProvider {
     override fun assemblyAiKey(): String? = resolve(settings.current.apiKeyProtected)
 
-    override fun llmKey(): String? = resolve(settings.current.groqApiKeyProtected)
+    override fun llmKey(): String? = resolve(settings.current.anthropicApiKeyProtected)
 
     private fun resolve(protectedValue: String?): String? {
         if (protectedValue.isNullOrEmpty()) return null

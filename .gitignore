@@ -15,3 +15,6 @@
 *.jks
 keystore.properties
 /artifacts/
+
+# Local helpers and real data (never committed)
+private/

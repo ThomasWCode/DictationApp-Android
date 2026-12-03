@@ -23,8 +23,8 @@ data class AppSettings(
     /** AssemblyAI key (transcription), encrypted with an Android Keystore key. Never the plaintext. */
     val apiKeyProtected: String? = null,
 
-    /** Groq key (cleanup and tone), encrypted with an Android Keystore key. */
-    val groqApiKeyProtected: String? = null,
+    /** Anthropic key (cleanup and tone), encrypted with an Android Keystore key. */
+    val anthropicApiKeyProtected: String? = null,
 
     val speechModel: String = SPEECH_MODEL_PRO,
 
@@ -34,12 +34,12 @@ data class AppSettings(
     val defaultTone: Tone = Tone.Neutral,
     val defaultCleanupLevel: CleanupLevel = CleanupLevel.Light,
 
-    /** OpenAI-compatible chat completions base URL. Groq by default. */
+    /** Anthropic API base URL (the Messages API is under it). */
     val llmBaseUrl: String = DEFAULT_LLM_BASE_URL,
     val llmModel: String = DEFAULT_LLM_MODEL,
 
-    /** Tried in order when the primary model fails or is rate-limited. Free-tier Groq models only. */
-    val llmFallbackModels: List<String> = listOf("qwen/qwen3.8-27b", "openai/gpt-oss-20b"),
+    /** Tried in order when the primary model fails, is overloaded or is rate-limited. None by default. */
+    val llmFallbackModels: List<String> = emptyList(),
 
     val storeAudio: Boolean = true,
     val historyRetention: RetentionPolicy = RetentionPolicy.Days14,
@@ -79,17 +79,20 @@ data class AppSettings(
 ) {
     val hasApiKey: Boolean get() = !apiKeyProtected.isNullOrEmpty()
 
-    val hasGroqKey: Boolean get() = !groqApiKeyProtected.isNullOrEmpty()
+    val hasAnthropicKey: Boolean get() = !anthropicApiKeyProtected.isNullOrEmpty()
 
     val maxDictationMs: Long get() = maxDictationMinutes.coerceIn(1, 180) * 60_000L
 
     companion object {
-        /** 2: app rules start empty; the rules 0.1.0 seeded are removed on upgrade. */
-        const val CURRENT_SCHEMA = 2
+        /**
+         * 2: app rules start empty; the rules 0.1.0 seeded are removed on upgrade. 3: cleanup moved from Groq to Anthropic;
+         * the Groq endpoint and models are replaced by the defaults (the Groq key is dropped with its field).
+         */
+        const val CURRENT_SCHEMA = 3
         const val SPEECH_MODEL_PRO = "universal-3-5-pro"
         const val SPEECH_MODEL_STANDARD = "universal-streaming"
-        const val DEFAULT_LLM_BASE_URL = "https://api.groq.com/openai/v1/"
-        const val DEFAULT_LLM_MODEL = "openai/gpt-oss-120b"
+        const val DEFAULT_LLM_BASE_URL = "https://api.anthropic.com"
+        const val DEFAULT_LLM_MODEL = "claude-haiku-5-5"
         const val BUBBLE_BASE_DP = 44
         const val BUBBLE_MIN_PERCENT = 50
         const val BUBBLE_MAX_PERCENT = 160

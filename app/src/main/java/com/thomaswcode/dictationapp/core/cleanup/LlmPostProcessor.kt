@@ -1,55 +1,71 @@
 package com.thomaswcode.dictationapp.core.cleanup
 
+import com.anthropic.client.AnthropicClientAsync
+import com.anthropic.client.okhttp.AnthropicOkHttpClientAsync
+import com.anthropic.errors.AnthropicIoException
+import com.anthropic.errors.AnthropicServiceException
+import com.anthropic.models.messages.Message
+import com.anthropic.models.messages.MessageCreateParams
+import com.anthropic.models.messages.OutputConfig
+import com.anthropic.models.messages.StopReason
+import com.anthropic.models.messages.ThinkingConfigBetweenTools
+import com.anthropic.models.messages.ThinkingConfigDisabled
 import com.thomaswcode.dictationapp.core.transcription.TranscriptAssembler
 import com.thomaswcode.dictationapp.core.Logger
 import com.thomaswcode.dictationapp.core.settings.ApiKeyProvider
 import com.thomaswcode.dictationapp.core.settings.AppSettings
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.addJsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
-import java.util.concurrent.TimeUnit
+import java.io.InterruptedIOException
+import java.time.Duration
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/** Builds the Anthropic client for a key and base URL (tests point it at a MockWebServer). */
+fun interface AnthropicClients {
+    fun create(apiKey: String, baseUrl: String, timeoutMs: Long): AnthropicClientAsync
+}
+
+/** The SDK's OkHttp client, with its own retries off: the model chain and its time budget decide what happens next. */
+object SdkAnthropicClients : AnthropicClients {
+    override fun create(apiKey: String, baseUrl: String, timeoutMs: Long): AnthropicClientAsync =
+        AnthropicOkHttpClientAsync.builder()
+            .apiKey(apiKey)
+            .baseUrl(baseUrl)
+            .maxRetries(0)
+            .timeout(Duration.ofMillis(timeoutMs))
+            .build()
+}
+
 /**
- * OpenAI-compatible chat call (Groq by default) with a per-model fallback chain. Budget: 4 s per attempt,
- * 8 s total. Rate limits (429), a model the key may not use (403), unknown models and other failures move to the
- * next model; only a rejected key (401) stops the chain. An answer the model did not finish (finish_reason other
- * than "stop", for example "length" when it ran out of tokens) is never used: the next model is tried. Any total
- * failure returns the normalised raw transcript so the user always gets their words. Reasoning models (gpt-oss) are
- * asked for low reasoning effort, otherwise they spend the whole budget thinking.
+ * Anthropic Messages call (Claude Haiku 5.5 by default) through the official SDK, with a per-model fallback chain.
+ * Budget: 4 s per attempt, 8 s total. Rate limits (429), overload (529), a model the key may not use (403), unknown
+ * models and other failures move to the next model; only a rejected key (401) stops the chain. An answer the model did
+ * not finish (stop reason other than "end_turn", for example "max_tokens" or "refusal") is never used: the next model is
+ * tried. Any total failure returns the normalised raw transcript so the user always gets their words. Thinking is
+ * turned off and effort set low, otherwise the model spends the budget thinking about a transcript it only tidies.
+ *
+ * The transcript goes in `<transcript>` tags, never as a bare request: a dictated prompt for another AI ("give me a list
+ * of...") sent bare reads as a request to this model, which then answered or refused it ("Sorry, I can't help with that")
+ * and the reply was inserted in place of the user's words.
  */
 class LlmPostProcessor(
-    private val client: OkHttpClient,
+    private val clients: AnthropicClients,
     private val keys: ApiKeyProvider,
     private val settings: () -> AppSettings,
     private val logger: Logger,
     private val perAttemptTimeoutMs: Long = PER_ATTEMPT_TIMEOUT_MS,
     private val totalTimeoutMs: Long = TOTAL_TIMEOUT_MS,
 ) : TextPostProcessor {
+    private val clientLock = Any()
+    private var cachedClient: Pair<String, AnthropicClientAsync>? = null
 
     fun modelChain(overrideModel: String?): List<String> {
         val s = settings()
@@ -61,12 +77,17 @@ class LlmPostProcessor(
         return chain.filter { seen.add(it.lowercase()) }
     }
 
-    val baseUrl: HttpUrl
-        get() {
-            val url = settings().llmBaseUrl.trim()
-            val withSlash = if (url.endsWith("/")) url else "$url/"
-            return withSlash.toHttpUrlOrNull() ?: AppSettings.DEFAULT_LLM_BASE_URL.toHttpUrlOrNull()!!
+    val baseUrl: String
+        get() = settings().llmBaseUrl.trim().trimEnd('/').ifEmpty { AppSettings.DEFAULT_LLM_BASE_URL }
+
+    /** One client per key and endpoint, kept so its connections are reused between dictations. */
+    private fun client(key: String): AnthropicClientAsync = synchronized(clientLock) {
+        val id = "$baseUrl\n$key"
+        cachedClient?.takeIf { it.first == id }?.second ?: clients.create(key, baseUrl, perAttemptTimeoutMs).also { created ->
+            cachedClient?.second?.let { old -> runCatching { old.close() } }
+            cachedClient = id to created
         }
+    }
 
     override suspend fun process(rawTranscript: String, request: PostProcessRequest): PostProcessResult {
         val fallback = SpokenCommandNormaliser.normalise(rawTranscript)
@@ -88,7 +109,6 @@ class LlmPostProcessor(
         val systemPrompt = PromptBuilder.buildSystemPrompt(
             PromptContext(request.level, request.tone, request.keyterms, request.appName, request.url, request.appHint, pauseMarkers),
         )
-        val endpoint = baseUrl.resolve("chat/completions")!!
         val started = System.nanoTime()
         val attempts = mutableListOf<String>() // one reason per failed attempt: the trail kept when every model fails
         var configurationProblem: String? = null
@@ -96,61 +116,68 @@ class LlmPostProcessor(
         try {
             return withTimeout(totalTimeoutMs) {
                 for (model in models) {
-                    val body = requestBody(model, systemPrompt, input)
-                    val req = Request.Builder()
-                        .url(endpoint)
-                        .header("Authorization", "Bearer $key")
-                        .post(body.toString().toRequestBody(JSON_MEDIA))
-                        .build()
                     try {
-                        val call = client.newCall(req)
-                        call.timeout().timeout(perAttemptTimeoutMs, TimeUnit.MILLISECONDS)
-                        call.await().use { resp ->
-                            val text = resp.body?.string().orEmpty()
-                            if (!resp.isSuccessful) {
-                                attempts.add("$model:http-${resp.code}")
-                                logger.warn("LLM $model returned ${resp.code}: ${truncate(text, 300)}")
-                                configurationProblem = configurationProblem ?: configurationProblemFor(model, resp.code, text)
-                                if (resp.code == 401) {
-                                    // The key itself is rejected: every other model would refuse it too.
-                                    return@withTimeout PostProcessResult(fallback, false, null, attempts.joinToString("; "), configurationProblem = configurationProblem)
-                                }
-
-                                return@use // 403 model not allowed for this key, 429 rate limit, 404 unknown model, 5xx: next model
-                            }
-
-                            val parsed = parseChat(text)
-                            val finish = parsed.finishReason
-                            if (!finish.isNullOrEmpty() && !finish.equals("stop", ignoreCase = true)) {
-                                // Cut off (usually "length": the reasoning and the answer ran out of tokens) or filtered: the
-                                // text may be missing its end, which the length check cannot tell, so it is never inserted.
-                                attempts.add("$model:incomplete-$finish")
-                                logger.warn("LLM output from $model not finished ($finish, ${parsed.completionTokens} completion tokens, ${parsed.content?.length ?: 0} chars); trying the next model")
-                                return@use
-                            }
-
-                            // Markers removed first, so the checks see exactly the text that would be inserted.
-                            val validation = OutputValidator.validate(rawTranscript, parsed.content?.let { if (pauseMarkers) TranscriptAssembler.removePauseMarkers(it) else it })
-                            if (!validation.isValid) {
-                                attempts.add("$model:invalid-${validation.reason}")
-                                // Reason and size only: log files outlive the history retention, so no dictated text.
-                                logger.warn("LLM output from $model rejected (${validation.reason}, ${parsed.content?.length ?: 0} chars)")
-                                return@use
-                            }
-
-                            val elapsed = (System.nanoTime() - started) / 1_000_000
-                            logger.info("LLM cleanup via $model in $elapsed ms (level=${request.level}, tone=${request.tone}, pauses=$pauseMarkers, finish=${finish ?: "none"}, tokens=${parsed.promptTokens}+${parsed.completionTokens})")
-                            return@withTimeout PostProcessResult(validation.text, true, model, null, parsed.promptTokens, parsed.completionTokens, configurationProblem)
+                        val message = withTimeoutOrNull(perAttemptTimeoutMs) {
+                            client(key).messages().create(requestParams(model, systemPrompt, input)).await()
                         }
-                    } catch (e: IOException) {
-                        attempts.add(if (e is java.io.InterruptedIOException) "$model:timeout" else "$model:${e.javaClass.simpleName}")
+                        if (message == null) {
+                            attempts.add("$model:timeout")
+                            logger.warn("LLM $model took over $perAttemptTimeoutMs ms")
+                            continue
+                        }
+
+                        val parsed = parse(message)
+                        val stop = parsed.stopReason
+                        if (stop != null && stop != StopReason.END_TURN.toString()) {
+                            // Cut off ("max_tokens"), refused ("refusal") or otherwise unfinished: the text may be missing
+                            // its end or not be the user's words, which the length check cannot tell, so it is never inserted.
+                            attempts.add("$model:incomplete-$stop")
+                            logger.warn("LLM output from $model not finished ($stop, ${parsed.outputTokens} output tokens, ${parsed.content.length} chars); trying the next model")
+                            continue
+                        }
+
+                        // Markers removed first, so the checks see exactly the text that would be inserted.
+                        val validation = OutputValidator.validate(rawTranscript, if (pauseMarkers) TranscriptAssembler.removePauseMarkers(parsed.content) else parsed.content)
+                        if (!validation.isValid) {
+                            attempts.add("$model:invalid-${validation.reason}")
+                            // Reason and size only: log files outlive the history retention, so no dictated text.
+                            logger.warn("LLM output from $model rejected (${validation.reason}, ${parsed.content.length} chars)")
+                            continue
+                        }
+
+                        val elapsed = (System.nanoTime() - started) / 1_000_000
+                        logger.info("LLM cleanup via $model in $elapsed ms (level=${request.level}, tone=${request.tone}, pauses=$pauseMarkers, stop=${stop ?: "none"}, tokens=${parsed.inputTokens}+${parsed.outputTokens})")
+                        return@withTimeout PostProcessResult(validation.text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem)
+                    } catch (e: AnthropicServiceException) {
+                        val code = e.statusCode()
+                        val body = runCatching { e.body().toString() }.getOrNull()
+                        attempts.add("$model:http-$code")
+                        logger.warn("LLM $model returned $code: ${truncate(body, 300)}")
+                        configurationProblem = configurationProblem ?: configurationProblemFor(model, code, body)
+                        if (code == 401) {
+                            // The key itself is rejected: every other model would refuse it too.
+                            return@withTimeout PostProcessResult(fallback, false, null, attempts.joinToString("; "), configurationProblem = configurationProblem)
+                        }
+                        // 403 model not allowed for this key, 429 rate limit, 404 unknown model, 5xx and 529 overload: next model
+                    } catch (e: AnthropicIoException) {
+                        attempts.add(if (e.causes().any { it is InterruptedIOException }) "$model:timeout" else "$model:${e.javaClass.simpleName}")
                         logger.warn("LLM $model failed: ${e.message}")
-                    } catch (e: SerializationException) {
-                        attempts.add("$model:${e.javaClass.simpleName}")
-                        logger.warn("LLM $model returned unparseable JSON", e)
+                    } catch (e: IOException) {
+                        attempts.add(if (e is InterruptedIOException) "$model:timeout" else "$model:${e.javaClass.simpleName}")
+                        logger.warn("LLM $model failed: ${e.message}")
                     } catch (e: IllegalArgumentException) {
                         attempts.add("$model:${e.javaClass.simpleName}")
                         logger.warn("LLM $model returned an unexpected shape", e)
+                    } catch (e: IllegalStateException) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e // the total budget ran out (TimeoutCancellationException)
+                        attempts.add("$model:${e.javaClass.simpleName}")
+                        logger.warn("LLM $model returned an unexpected shape", e)
+                    } catch (e: Throwable) {
+                        // Anything else the SDK throws, Errors included (a class missing after shrinking surfaced as
+                        // KotlinReflectionInternalError): the user still gets their words. Not out-of-memory.
+                        if (e is kotlinx.coroutines.CancellationException || e is VirtualMachineError) throw e
+                        attempts.add("$model:${e.javaClass.simpleName}")
+                        logger.warn("LLM $model failed unexpectedly", e)
                     }
                 }
 
@@ -163,43 +190,64 @@ class LlmPostProcessor(
         }
     }
 
-    private fun requestBody(model: String, systemPrompt: String, raw: String): JsonObject = buildJsonObject {
-        put("model", model)
-        putJsonArray("messages") {
-            addJsonObject {
-                put("role", "system")
-                put("content", systemPrompt)
-            }
-            addJsonObject {
-                put("role", "user")
-                put("content", raw)
-            }
-        }
-        put("max_tokens", maxTokensFor(raw))
-        put("temperature", 0.1)
-        reasoningEffortFor(model)?.let { put("reasoning_effort", it) }
-    }
-
-    private data class ChatResult(val content: String?, val promptTokens: Int?, val completionTokens: Int?, val finishReason: String?)
-
-    private fun parseChat(text: String): ChatResult {
-        val root = json.parseToJsonElement(text).jsonObject
-        val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-        val content = choice?.get("message")?.jsonObject?.get("content")?.let { (it as? JsonPrimitive)?.contentOrNull }
-        val usage = root["usage"] as? JsonObject
-        return ChatResult(
-            content,
-            usage?.get("prompt_tokens")?.jsonPrimitive?.intOrNull,
-            usage?.get("completion_tokens")?.jsonPrimitive?.intOrNull,
-            choice?.get("finish_reason")?.let { (it as? JsonPrimitive)?.contentOrNull },
+    /**
+     * A tiny request to [model] with [key], for Settings' "Test keys": "OK", or what went wrong in a few words. Proves
+     * the key and each model of the chain together, so a fallback that would fail is found now rather than mid-dictation.
+     */
+    suspend fun probe(key: String, model: String): ProbeResult = try {
+        val params = MessageCreateParams.builder()
+            .model(model)
+            .maxTokens(16)
+            .addUserMessage("Reply OK")
+            .apply { applyThinking(this, model) }
+            .build()
+        val message = withTimeoutOrNull(PROBE_TIMEOUT_MS) { clients.create(key, baseUrl, PROBE_TIMEOUT_MS).let { c -> try { c.messages().create(params).await() } finally { c.close() } } }
+        if (message == null) ProbeResult(null, "timed out") else ProbeResult(200, "OK")
+    } catch (e: AnthropicServiceException) {
+        val code = e.statusCode()
+        ProbeResult(
+            code,
+            when (code) {
+                401 -> "key rejected"
+                403 -> "this key may not use the model (check the key's workspace in the Claude Console, or pick another)"
+                404 -> "model not found or retired; pick another"
+                429 -> "rate limited; try again later"
+                529 -> "Anthropic is overloaded; try again later"
+                else -> "HTTP $code ${truncate(runCatching { e.body().toString() }.getOrNull(), 100)}"
+            },
         )
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        ProbeResult(null, e.message ?: e.javaClass.simpleName)
     }
+
+    data class ProbeResult(val code: Int?, val text: String)
+
+    private data class ChatResult(val content: String, val inputTokens: Int?, val outputTokens: Int?, val stopReason: String?)
+
+    private fun parse(message: Message): ChatResult {
+        // Read by type, never by position: a thinking block can come first.
+        val content = message.content().mapNotNull { block -> block.text().orElse(null)?.text() }.joinToString("")
+        val usage = message.usage()
+        return ChatResult(content, usage.inputTokens().toInt(), usage.outputTokens().toInt(), message.stopReason().orElse(null)?.toString())
+    }
+
+    private fun requestParams(model: String, systemPrompt: String, transcript: String): MessageCreateParams =
+        MessageCreateParams.builder()
+            .model(model)
+            .maxTokens(maxTokensFor(transcript).toLong())
+            .system(systemPrompt)
+            .addUserMessage(userMessage(transcript))
+            .apply { applyThinking(this, model) }
+            .build()
 
     companion object {
         const val PER_ATTEMPT_TIMEOUT_MS = 4_000L
         const val TOTAL_TIMEOUT_MS = 8_000L
-        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
-        private val json = Json { ignoreUnknownKeys = true }
+        private const val PROBE_TIMEOUT_MS = 15_000L
+
+        /** The transcript as the model receives it: data between tags, with no request of ours around it to answer. */
+        fun userMessage(transcript: String): String = "<transcript>\n$transcript\n</transcript>"
 
         /** Clamped completion budget: roughly 2x the input plus headroom. */
         fun maxTokensFor(input: String): Int {
@@ -207,23 +255,51 @@ class LlmPostProcessor(
             return (2 * approxTokens + 100).coerceIn(200, 4000)
         }
 
-        /** Groq's gpt-oss models accept reasoning_effort; "low" keeps latency and tokens down. */
-        fun reasoningEffortFor(model: String): String? = if (model.contains("gpt-oss", ignoreCase = true)) "low" else null
+        /**
+         * How each model is asked not to think. Haiku 5.5 and most current models accept thinking "disabled" with effort
+         * low; Sonnet 5.5 rejects "disabled" and takes "between_tools" instead; Opus 5.5 and the Fable models cannot turn
+         * thinking off, so only effort is lowered; older models (Haiku 4.5, Sonnet 4.5, Claude 3) think only when asked
+         * and reject effort, so neither is sent.
+         */
+        fun thinkingFor(model: String): Thinking {
+            val m = model.lowercase()
+            return when {
+                LEGACY_MODELS.any { m.startsWith(it) } -> Thinking.Default
+                m.contains("sonnet-5-5") -> Thinking.BetweenTools
+                m.contains("opus-5-5") || m.contains("fable") || m.contains("mythos") -> Thinking.EffortOnly
+                else -> Thinking.Disabled
+            }
+        }
+
+        enum class Thinking { Disabled, BetweenTools, EffortOnly, Default }
+
+        private val LEGACY_MODELS = listOf("claude-3", "claude-haiku-4", "claude-sonnet-4-5", "claude-sonnet-4-0", "claude-opus-4-0", "claude-opus-4-1", "claude-sonnet-4-2", "claude-opus-4-2")
+
+        private fun applyThinking(builder: MessageCreateParams.Builder, model: String) {
+            when (thinkingFor(model)) {
+                Thinking.Disabled -> builder.thinking(ThinkingConfigDisabled.builder().build())
+                Thinking.BetweenTools -> builder.thinking(ThinkingConfigBetweenTools.builder().build())
+                Thinking.EffortOnly, Thinking.Default -> Unit
+            }
+            if (thinkingFor(model) != Thinking.Default) builder.outputConfig(OutputConfig.builder().effort(OutputConfig.Effort.LOW).build())
+        }
 
         /**
          * A failure that will repeat on every dictation until the settings change: the key is rejected (401), the key
          * may not use this model (403), or the model does not exist or was retired (404, or 400 naming the model). Worth
-         * telling the user once even when a fallback model covered for it. Null for passing trouble (429, timeouts, 5xx).
+         * telling the user once even when a fallback model covered for it. Null for passing trouble (429, 529, timeouts, 5xx).
          */
         fun configurationProblemFor(model: String, code: Int, body: String?): String? = when {
-            code == 401 -> "The Groq key was rejected. Check it in Settings › API & models."
-            code == 403 -> "The Groq key may not use $model. Allow the model in the Groq console or pick another in Settings › API & models."
+            code == 401 -> "The Anthropic key was rejected. Check it in Settings › API & models."
+            code == 403 -> "The Anthropic key may not use $model. Check the key's workspace in the Claude Console or pick another model in Settings › API & models."
             code == 404 -> "$model is not available (unknown or retired). Pick another model in Settings › API & models."
             code == 400 && body != null && body.contains("model", ignoreCase = true) &&
                 (body.contains("decommission", ignoreCase = true) || body.contains("not_found", ignoreCase = true) || body.contains("does not exist", ignoreCase = true)) ->
                 "$model is not available (unknown or retired). Pick another model in Settings › API & models."
             else -> null
         }
+
+        private fun AnthropicIoException.causes(): Sequence<Throwable> = generateSequence(this as Throwable) { it.cause }
 
         private fun truncate(s: String?, max: Int): String = when {
             s == null -> ""
@@ -246,4 +322,3 @@ suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
         }
     })
 }
-

@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Android drops an app's toasts while its notifications are off, which they are until this is granted. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- An automatic retry of a long saved dictation runs as a foreground job (WorkManager's own service). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Android 11 only: its Bluetooth SCO switch (startBluetoothSco) needs it; Android 12+ selects the headset without it. -->
     <uses-permission
@@ -37,6 +40,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <service
             android:name=".platform.access.DictationAccessibilityService"

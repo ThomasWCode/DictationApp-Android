@@ -18,6 +18,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * OkHttp WebSocket client for wss://streaming.assemblyai.com/v3/ws. OkHttp queues sends in order on its
@@ -34,7 +35,23 @@ class AssemblyAiStreamingTranscriber(
 
     @Volatile private var endOfTurn: CompletableDeferred<Boolean>? = null
 
+    /** Formatted turns were asked for: an unformatted closing turn is followed by its formatted version. */
+    @Volatile private var formatTurns = true
+
     @Volatile private var hasOpenTurn = false
+
+    /** The latest turn's order: with [hasOpenTurn], the turn still being spoken. A late copy of an older turn changes neither. */
+    @Volatile private var lastTurnOrder = -1
+
+    /** The silence after a word the server needs before it ends a turn by itself (the session's min_turn_silence). */
+    @Volatile private var minTurnSilenceMs = DEFAULT_MIN_TURN_SILENCE_MS.toLong()
+
+    /** Audio sent on this connection, in bytes, and where it had reached when ForceEndpoint went out (ms). */
+    private val sentBytes = AtomicLong()
+    @Volatile private var forcedAtMs = Long.MAX_VALUE
+
+    /** Only an end of turn this late in the order answers the ForceEndpoint (see [shutdown]). */
+    @Volatile private var closingTurnFrom = Int.MIN_VALUE
 
     @Volatile private var closing = false
 
@@ -59,6 +76,8 @@ class AssemblyAiStreamingTranscriber(
 
     override suspend fun connect(options: SessionOptions): BeginMessage {
         val key = keys.assemblyAiKey() ?: throw IllegalStateException("No AssemblyAI API key is configured.")
+        formatTurns = options.formatTurns
+        minTurnSilenceMs = (options.minTurnSilenceMs ?: DEFAULT_MIN_TURN_SILENCE_MS).toLong()
         val request = Request.Builder()
             .url(endpoint + options.buildQueryString())
             .header("Authorization", key)
@@ -81,7 +100,9 @@ class AssemblyAiStreamingTranscriber(
     override fun sendAudio(pcm16: ByteArray) {
         val ws = socket ?: return
         if (!open || pcm16.isEmpty()) return
-        if (!ws.send(pcm16.toByteString())) {
+        if (ws.send(pcm16.toByteString())) {
+            sentBytes.addAndGet(pcm16.size.toLong())
+        } else {
             logger.debug("Audio frame dropped: socket closing or send queue full")
         }
     }
@@ -95,7 +116,7 @@ class AssemblyAiStreamingTranscriber(
         sendText(payload.toString())
     }
 
-    override suspend fun shutdown(hardCapMs: Long): TerminationMessage? {
+    override suspend fun shutdown(hardCapMs: Long, onTurnsClosed: (() -> Unit)?): TerminationMessage? {
         val ws = socket
         if (ws == null || !open) {
             // The socket died after the user released: the transcript may be missing its tail.
@@ -109,15 +130,28 @@ class AssemblyAiStreamingTranscriber(
         try {
             val completed = withTimeoutOrNull(hardCapMs) {
                 // 1. Silence tail so the server's VAD sees the end of speech.
-                ws.send(ByteArray(AudioFrame.SAMPLE_RATE * 2 * SILENCE_TAIL_MS / 1000).toByteString())
+                val tail = ByteArray(AudioFrame.SAMPLE_RATE * 2 * SILENCE_TAIL_MS / 1000)
+                if (ws.send(tail.toByteString())) sentBytes.addAndGet(tail.size.toLong())
 
                 // 2. ForceEndpoint and wait for the closing Turn.
+                // The server handles ForceEndpoint after every frame sent before it, so its end of the turn open now
+                // covers all the speech; an earlier turn's end (its formatted copy, late) is not waited for. The caller is
+                // told the turns are closed only for an end of turn that must be that reply (see dispatch). With no turn open
+                // the client cannot tell a finished transcript from a server still catching up: it waits for the summary.
                 val hadOpenTurn = hasOpenTurn
+                closingTurnFrom = if (hadOpenTurn) lastTurnOrder else Int.MIN_VALUE
+                forcedAtMs = sentBytes.get() * 1000 / (AudioFrame.SAMPLE_RATE * 2)
                 val eot = CompletableDeferred<Boolean>()
                 endOfTurn = eot
                 ws.send("""{"type":"ForceEndpoint"}""")
-                if (withTimeoutOrNull(if (hadOpenTurn) END_OF_TURN_WAIT_OPEN_MS else END_OF_TURN_WAIT_CLOSED_MS) { runCatching { eot.await() }.getOrNull() } == null) {
+                val coversAll = withTimeoutOrNull(if (hadOpenTurn) END_OF_TURN_WAIT_OPEN_MS else END_OF_TURN_WAIT_CLOSED_MS) { runCatching { eot.await() }.getOrNull() }
+                if (coversAll == null) {
                     logger.info("No end_of_turn after ForceEndpoint within budget (open turn: $hadOpenTurn)")
+                } else if (hadOpenTurn && coversAll) {
+                    // The closing turn is in: the transcript is whole, and the caller need not wait for the summary.
+                    onTurnsClosed?.invoke()
+                } else if (hadOpenTurn) {
+                    logger.info("The end of turn may not cover the last audio: waiting for the summary")
                 }
 
                 // 3. Terminate and wait for the summary.
@@ -169,9 +203,21 @@ class AssemblyAiStreamingTranscriber(
             is BeginMessage -> begin.complete(msg)
             is TurnMessage -> {
                 logger.debug("Turn ${msg.turnOrder} eot=${msg.endOfTurn} fmt=${msg.turnIsFormatted} chars=${msg.bestText.length}")
-                hasOpenTurn = !msg.endOfTurn
-                if (msg.endOfTurn) endOfTurn?.complete(true)
+                val latest = msg.turnOrder >= lastTurnOrder
+                if (latest) {
+                    lastTurnOrder = msg.turnOrder
+                    hasOpenTurn = !msg.endOfTurn
+                }
+                // The turn reaches the transcript first: whoever waits for the closing turn then reads it whole. With
+                // formatted turns, the closing turn counts in its formatted form, which follows the unformatted one.
                 onTurn?.invoke(msg)
+                if (msg.endOfTurn && (msg.turnIsFormatted || !formatTurns) && msg.turnOrder >= closingTurnFrom) {
+                    // The server ends a turn by itself only after min_turn_silence without speech, so an end whose last
+                    // word is closer than that to the end of the audio is its reply to ForceEndpoint, which comes after
+                    // all the audio. Only then, and only for the latest turn, is the transcript known to be whole.
+                    val lastWordEnd = msg.words?.lastOrNull()?.end?.toLong()
+                    endOfTurn?.complete(latest && lastWordEnd != null && forcedAtMs - lastWordEnd < minTurnSilenceMs)
+                }
             }
             is TerminationMessage -> {
                 logger.info("Session ended: audio ${msg.audioDurationSeconds}s, session ${msg.sessionDurationSeconds}s")
@@ -229,6 +275,9 @@ class AssemblyAiStreamingTranscriber(
     companion object {
         const val DEFAULT_ENDPOINT = "wss://streaming.assemblyai.com/v3/ws"
         private const val SILENCE_TAIL_MS = 300
+
+        /** The server's min_turn_silence when a session does not set one (the smallest, so the strictest bound). */
+        private const val DEFAULT_MIN_TURN_SILENCE_MS = 100
         private const val END_OF_TURN_WAIT_OPEN_MS = 1_500L
         private const val END_OF_TURN_WAIT_CLOSED_MS = 400L
         private const val TERMINATION_WAIT_MS = 1_000L

@@ -107,9 +107,11 @@ object CostEstimator {
         return round6(rate * audioSeconds / 3600.0)
     }
 
-    fun llmCost(model: String?, promptTokens: Int?, completionTokens: Int?): Double {
+    /** Cache reads are billed at a tenth of the input price, cache writes at 1.25 times. */
+    fun llmCost(model: String?, promptTokens: Int?, completionTokens: Int?, cacheReadTokens: Int? = null, cacheWriteTokens: Int? = null): Double {
         val price = llmPerMillion[model?.lowercase() ?: return 0.0] ?: return 0.0
-        return round6(((promptTokens ?: 0) * price.first + (completionTokens ?: 0) * price.second) / 1_000_000.0)
+        val input = (promptTokens ?: 0) + 0.1 * (cacheReadTokens ?: 0) + 1.25 * (cacheWriteTokens ?: 0)
+        return round6((input * price.first + (completionTokens ?: 0) * price.second) / 1_000_000.0)
     }
 
     private fun round6(v: Double): Double = (v * 1_000_000).roundToLong() / 1_000_000.0

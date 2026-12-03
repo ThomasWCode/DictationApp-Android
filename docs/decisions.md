@@ -210,6 +210,12 @@ The Windows decisions file ("Eighth round") has the same rows; this records the 
 
 | Found on the phone while testing 0.3.1: neither "Network dropped" nor "Saved dictation transcribed" appeared, though the app showed both | The app declares `POST_NOTIFICATIONS` and Home's Setup list asks for it ("Messages"). | Android logged "Suppressing toast from package com.thomaswcode.dictationapp by user request": from Android 13 an app's notifications are off until that permission is granted, and its toasts are dropped with them, so every toast the app ever showed (copied to the clipboard, cleanup skipped, ...) was silent. Granted, both toasts showed. |
 
+## Faster from ✓ to the text (2026-12-03, 0.3.2)
+
+| Request | Decision | Why |
+|---|---|---|
+| "Look at ways to speed up the time between pressing tick/finish and it pasting the output transcription" (0.3.2) | Measured first: from the phone's logs, release to paste took a median 1.71 s (p90 2.36 s): the AssemblyAI handshake 0.88 s, the cleanup 0.65 s, the field lookup and paste 0.17 s. Now (1) the cleanup starts as soon as the closing turn is in, while Terminate and its summary (only the billed length) finish in the background; without a closing turn in time the whole handshake is waited for as before; (2) the target is looked up again during the cleanup; (3) the cleanup's connection is warmed by a free token count when the microphone starts, skipped within 30 s of the last call; (4) the system prompt (about 1,000 tokens) is cached. Not done: skipping the 400 ms wait for a closing turn when none seems open, and dropping the 300 ms silence tail. | The handshake's Termination step only reports what was billed. On the phone the first cleanup call took 1.6 s against 0.8 s warm (the SDK loading and TLS), the waste the warm-up removes. Caching saved about 40 ms a call in a probe, and makes the prompt's tokens a tenth of the price on a repeat. The two skipped ideas could lose the last words: the server may still be processing audio it has not answered for, which the logs cannot rule out. |
+
 ## Testing notes
 
 - JVM tests: the Windows Core test cases ported (normaliser, lists, validator, prompt, assembler, protocol

@@ -31,6 +31,9 @@ object OutputValidator {
     private val codeFence = Regex("""^```[a-zA-Z]*\s*\n([\s\S]*?)\n?```\s*$""")
     private val word = Regex("""[\p{L}\p{N}]+""")
 
+    /** Chinese and Japanese characters, each counted as a word: those scripts have no spaces between words. */
+    private val cjk = Regex("""([\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])""")
+
     fun validate(rawInput: String, modelOutput: String?): ValidationResult {
         if (modelOutput == null) {
             return ValidationResult(false, "", "empty")
@@ -109,7 +112,7 @@ object OutputValidator {
     private fun words(s: String): List<String> {
         var text = normalise(s)
         for ((pattern, replacement) in contractions) text = pattern.replace(text, replacement)
-        return word.findAll(text.replace("'", "")).map { it.value }.toList()
+        return word.findAll(cjk.replace(text.replace("'", ""), " $1 ")).map { it.value }.toList()
     }
 
     /** Removes code fences, surrounding quotes and Windows line endings. */

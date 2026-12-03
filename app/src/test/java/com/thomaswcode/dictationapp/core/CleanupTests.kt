@@ -272,6 +272,14 @@ class OutputValidatorTest {
         assertFalse(OutputValidator.validate("make sure the report is ready by Friday", "Sure, here is the cleaned text: make sure the report is ready by Friday.").isValid)
 
     @Test
+    fun chineseAndJapaneseAreComparedCharacterByCharacter() {
+        // No spaces between words: punctuation added by the cleanup must not make the whole passage a different word.
+        assertTrue(OutputValidator.validate("我明天不能参加会议因为我生病了", "我明天不能参加会议，因为我生病了。").isValid)
+        assertTrue(OutputValidator.validate("明日の会議には参加できませんすみません", "明日の会議には参加できません。すみません。").isValid)
+        assertFalse(OutputValidator.validate("我明天不能参加会议因为我生病了", "好的，这是一份复习计划和学习建议。").isValid)
+    }
+
+    @Test
     fun formalToneWritingOutAContractionIsNotARefusal() {
         assertTrue(OutputValidator.validate("I can't attend the meeting tomorrow", "I cannot attend the meeting tomorrow.").isValid)
         assertTrue(OutputValidator.validate("I'm unable to come on monday", "I am unable to come on Monday.").isValid)

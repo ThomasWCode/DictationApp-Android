@@ -507,8 +507,10 @@ class DictationOrchestrator(
             if (!connected) {
                 t.abort()
                 goOffline(s, lastError)
-                // The user finishing cuts the wait short: the grace is better spent trying again at once.
-                withTimeoutOrNull(minOf(backoff, s.reconnectBudgetMs(clock()) ?: backoff).coerceAtLeast(0)) { s.recordingEnded.await() }
+                // The user finishing cuts a wait in progress short: the grace is better spent trying again at once. Once
+                // finished, a failed attempt still waits, so one that fails at once does not spin.
+                val wait = minOf(backoff, s.reconnectBudgetMs(clock()) ?: backoff).coerceAtLeast(0)
+                if (s.recordingEnded.isCompleted) delay(wait) else withTimeoutOrNull(wait) { s.recordingEnded.await() }
                 backoff = (backoff * 2).coerceAtMost(RECONNECT_MAX_DELAY_MS)
                 continue
             }
@@ -890,6 +892,8 @@ class DictationOrchestrator(
 
     private suspend fun retryRecord(recordId: Long, automatic: Boolean): RetryResult {
         val record = history.get(recordId)
+        // Already transcribed (Retry in History got there first): the automatic retry must not copy and bill it again.
+        if (automatic && record != null && record.status != RecordStatus.Failed) return RetryResult.GiveUp
         val audio = record?.audioPath
         if (record == null || audio.isNullOrEmpty() || !File(audio).exists()) {
             if (!automatic) notifier.toast("Retry", "No audio is stored for this dictation.", ToastKind.Warning)

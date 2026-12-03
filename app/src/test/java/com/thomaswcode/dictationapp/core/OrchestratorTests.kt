@@ -1258,6 +1258,15 @@ class DictationOrchestratorTest {
     }
 
     @Test
+    fun anAutomaticRetryOfADictationAlreadyRetriedGivesUpQuietly() {
+        start()
+        val id = runBlocking { history.insert(DictationRecord(createdAt = 1, updatedAt = 1, status = RecordStatus.CopiedOnly, audioPath = File(tmp.root, "x.wav").path)) }
+        assertEquals(RetryResult.GiveUp, runBlocking { orchestrator.retryAutomatically(id, lastAttempt = false) })
+        assertTrue(notifier.toasts.isEmpty())
+        assertTrue(transcribers.isEmpty())
+    }
+
+    @Test
     fun anAutomaticRetryThatCannotConnectTriesLaterQuietly() {
         val wav = File(tmp.root, "kept.wav").also { f -> WavFileSink(f.path).apply { write(ByteArray(AudioFrame.FRAME_BYTES * 4) { 3 }); complete() } }
         transcriberFactory = { FakeTranscriber().apply { connectTimesOut = true } }

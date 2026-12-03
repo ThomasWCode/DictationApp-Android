@@ -11,6 +11,9 @@ class TranscriptAssembler {
     private val turns = TreeMap<Int, TurnMessage>()
     private val lock = Any()
 
+    /** Added to turn_order: a new streaming session after a reconnection numbers its turns from 0 again. */
+    private var orderOffset = 0
+
     val turnCount: Int get() = synchronized(lock) { turns.size }
 
     /** True when the most recent turn has not yet reached end_of_turn. */
@@ -36,7 +39,8 @@ class TranscriptAssembler {
 
     /** Returns true when the turn changed the assembled text. */
     fun ingest(turn: TurnMessage): Boolean = synchronized(lock) {
-        val existing = turns[turn.turnOrder]
+        val key = turn.turnOrder + orderOffset
+        val existing = turns[key]
         if (existing != null) {
             // Never let an unformatted or partial turn overwrite a formatted, closed one.
             if (existing.endOfTurn && !turn.endOfTurn) return false
@@ -44,11 +48,23 @@ class TranscriptAssembler {
             if (turn.bestText.isEmpty() && existing.bestText.isNotEmpty() && !turn.endOfTurn) return false
         }
 
-        turns[turn.turnOrder] = turn
+        turns[key] = turn
         true
     }
 
-    fun clear() = synchronized(lock) { turns.clear() }
+    /**
+     * A new streaming session continues the dictation after the connection dropped: the open turn is dropped (its audio
+     * is sent again) and the new session's turns, numbered from 0 again, go after the closed ones.
+     */
+    fun startSegment() = synchronized(lock) {
+        turns.entries.removeIf { !it.value.endOfTurn }
+        orderOffset = if (turns.isEmpty()) 0 else turns.lastKey() + 1
+    }
+
+    fun clear() = synchronized(lock) {
+        turns.clear()
+        orderOffset = 0
+    }
 
     private fun join(includeOpenTurns: Boolean): String = parts(includeOpenTurns).joinToString(" ")
 

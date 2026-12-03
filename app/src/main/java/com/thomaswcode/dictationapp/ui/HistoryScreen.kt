@@ -279,6 +279,7 @@ fun HistoryDetailScreen(id: Long, onBack: () -> Unit) {
                     val r = record ?: return@TextButton
                     player.stop()
                     graph.orchestrator.cancelRetry(r.id) // a Retry of it must not go on streaming and copying it
+                    com.thomaswcode.dictationapp.platform.RetryWorker.cancel(graph.app, r.id) // nor an automatic one start
                     scope.launch {
                         graph.history.delete(r.id)
                         r.audioPath?.let { File(it).delete() }

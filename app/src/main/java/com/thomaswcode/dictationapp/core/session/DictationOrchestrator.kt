@@ -50,6 +50,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -91,6 +92,12 @@ class DictationOrchestrator(
     private val hasMicrophonePermission: () -> Boolean = { true },
     /** How long a field lookup may take before the session goes on without it (see [captureWithin]). */
     private val lookupTimeoutMs: Long = LOOKUP_TIMEOUT_MS,
+    /** Transcribes a dictation the network let down again, by itself, once the phone is online (WorkManager on Android). */
+    private val retries: RetryScheduler = RetryScheduler {},
+    /** How long one connection attempt may take ([CONNECT_TIMEOUT_MS]; shorter in tests). */
+    private val connectTimeoutMs: Long = CONNECT_TIMEOUT_MS,
+    /** How long a stream that is down may take to come back once the user finishes ([RELEASE_RECONNECT_GRACE_MS]). */
+    private val releaseGraceMs: Long = RELEASE_RECONNECT_GRACE_MS,
 ) {
     val machine = DictationStateMachine()
     private val events = Channel<ControlEvent>(Channel.UNLIMITED)
@@ -123,6 +130,9 @@ class DictationOrchestrator(
 
     /** Cleanup settings problems already shown this run (one toast each). */
     private val reportedCleanupProblems = HashSet<String>()
+
+    /** Until when new streaming connections are refused, as if offline (debug hook, [simulateNetworkOutage]). */
+    @Volatile private var simulatedOutageUntil = 0L
 
     init {
         machine.onPressIgnored = { hub.flash() }
@@ -234,25 +244,23 @@ class DictationOrchestrator(
         val settings = settings.current
         var capture: AudioCapture? = null
         var sink: AudioSink? = null
-        var transcriber: StreamingTranscriber? = null
         val jobs = CoroutineScope(currentCoroutineContext() + SupervisorJob(currentCoroutineContext()[Job]))
         val record = DictationRecord(createdAt = s.startedAt, updatedAt = s.startedAt, status = RecordStatus.Pending)
         try {
             // 1. Microphone first: anything said before it starts is lost. Frames buffer in the channel until the
-            // socket is ready; the field lookup below comes after, so it cannot delay the recording.
+            // socket is ready; the field lookup below comes after, so it cannot delay the recording. The recording is
+            // always written to a file, whatever the network does: with "Store audio" off it is deleted once the
+            // dictation is safely in, and kept until then so a dictation the network let down can be transcribed again.
             if (s.simulatedWavPath == null && !hasMicrophonePermission()) {
                 throw MicrophoneAccessDeniedException("Microphone permission has not been granted.")
             }
 
-            if (settings.storeAudio) {
-                sink = sinks.create(paths.newAudioPath(s.startedAt))
-            }
-
+            sink = sinks.create(paths.newAudioPath(s.startedAt))
             val activeSink = sink
             capture = if (s.simulatedWavPath == null) captures.createMicrophone(settings.microphoneDevice) else captures.createWavReplay(s.simulatedWavPath, 1.0)
             if (s.simulatedWavPath != null) capture.onCompleted = { s.release() }
             capture.onFrame = { frame ->
-                activeSink?.write(frame.pcm16)
+                activeSink.write(frame.pcm16)
                 s.frames.trySend(frame)
                 s.onFrame(frame)
                 hub.update { it.copy(level = s.lastLevel) }
@@ -262,24 +270,10 @@ class DictationOrchestrator(
             s.mark("mic")
             publishSession(s, DictationState.Arming, "Listening")
 
-            // 2. Socket: its TLS and session setup overlaps the field lookup below.
-            val t = transcribers.create()
-            transcriber = t
-            s.transcriber = t
-            t.onTurn = { turn ->
-                if (s.assembler.ingest(turn)) hub.update { it.copy(liveText = s.assembler.liveText) }
-            }
-            t.onFault = { s.fault(it) }
-            val connect = CompletableDeferred<BeginMessage>()
-            jobs.launch {
-                try {
-                    connect.complete(withTimeout(CONNECT_TIMEOUT_MS) { t.connect(buildSessionOptions(settings)) })
-                } catch (e: TimeoutCancellationException) {
-                    connect.completeExceptionally(TimeoutException("Connection timed out"))
-                } catch (e: Throwable) {
-                    connect.completeExceptionally(e)
-                }
-            }
+            // 2. The stream to AssemblyAI: it connects (its TLS and session setup overlaps the field lookup below) and
+            // reconnects whenever the connection cannot be made or drops, while the microphone keeps recording. A
+            // network problem never ends the recording; it is told when the user finishes (see [stream]).
+            val stream = jobs.async { stream(s, settings) }
             jobs.launch { watchForSilentMicrophone(s) }
 
             // 3. Where the user is: the focused field, its app and website, and the app rule (tone and level). The lookup
@@ -317,115 +311,78 @@ class DictationOrchestrator(
             record.windowTitle = s.context.windowTitle.ifEmpty { null }
             record.url = s.context.url
             logger.info("Dictation started in ${s.context.packageName} (${s.context.windowTitle}) rule=${s.rule.matchedBy} editable=${s.context.isEditable}/${s.context.editableReason} url=${s.context.urlSource}")
-            publishSession(s, DictationState.Arming, "Listening")
+            publishSession(s, machine.state, if (machine.state == DictationState.Arming) "Listening" else null)
 
-            val first = select<Outcome> {
-                connect.onJoin { Outcome.Connected }
+            // 4. Recording, until the user finishes or discards it, the cap, a microphone fault or the service going away.
+            val cap = CompletableDeferred<Unit>()
+            val capJob = jobs.launch {
+                delay(settings.maxDictationMs)
+                cap.complete(Unit)
+            }
+            val end = select<Outcome> {
                 s.released.onJoin { Outcome.Released }
                 s.cancelled.onJoin { Outcome.Cancelled }
                 s.faulted.onJoin { Outcome.Faulted }
                 s.interrupted.onJoin { Outcome.Interrupted }
+                cap.onJoin { Outcome.Cap }
             }
-
+            capJob.cancel()
+            s.mark("release")
             // A discard wins over a release that arrived with it.
-            if (s.cancelled.isCompleted) return discard(s, capture, sink, t, if (s.cancelled.await()) null else "Discarded")
-            when (first) {
-                Outcome.Interrupted -> return saveInterrupted(s, record, capture, sink, t)
-                Outcome.Faulted -> return fail(s, record, capture, sink, t, s.faulted.await())
-                Outcome.Released -> {
-                    // Released before Begin. The release ends the recording: stop the microphone now, then give the
-                    // connection its remaining budget and send what was recorded. Nothing said after the release is
-                    // recorded or uploaded.
-                    s.mark("release")
-                    machine.fire(DictationTrigger.Release)
-                    capture.stop()
-                    s.frames.close()
-                    publishSession(s, DictationState.Finalising, "Connecting")
-                    try {
-                        connect.await()
-                    } catch (e: Exception) {
-                        if (e is CancellationException && !connect.isCompleted) throw e
-                        return fail(s, record, capture, sink, t, e)
-                    }
-
-                    s.mark("begin")
-                    sendFrames(s, t)
+            if (s.cancelled.isCompleted) return discard(s, capture, sink, s.transcriber, if (s.cancelled.await()) null else "Discarded")
+            when (end) {
+                Outcome.Interrupted -> return saveInterrupted(s, record, capture, sink, s.transcriber)
+                Outcome.Faulted -> return fail(s, record, capture, sink, s.transcriber, s.faulted.await())
+                Outcome.Cap -> {
+                    machine.fire(DictationTrigger.CapReached)
+                    notifier.toast("Dictation limit", "Stopped after ${settings.maxDictationMinutes} minutes.", ToastKind.Info)
                 }
-                else -> {
-                    try {
-                        connect.await()
-                    } catch (e: Exception) {
-                        if (e is CancellationException && !connect.isCompleted) throw e
-                        machine.fire(if (e is TimeoutException) DictationTrigger.ConnectTimeout else DictationTrigger.SocketFault)
-                        return fail(s, record, capture, sink, t, e)
-                    }
+                else -> Unit
+            }
+            // Released (or capped before the stream ever connected): the dictation finishes.
+            machine.fire(DictationTrigger.Release)
 
-                    machine.fire(DictationTrigger.BeginReceived)
-                    s.mark("begin")
-                    logger.info("Connect latency ${t.connectLatencyMs ?: -1} ms")
-                    publishSession(s, DictationState.Recording, null)
-                    val sender = jobs.launch { sendFrames(s, t) }
-                    val cap = CompletableDeferred<Unit>()
-                    val capJob = jobs.launch {
-                        delay(settings.maxDictationMs)
-                        cap.complete(Unit)
-                    }
-                    val end = select<Outcome> {
-                        s.released.onJoin { Outcome.Released }
-                        s.cancelled.onJoin { Outcome.Cancelled }
-                        s.faulted.onJoin { Outcome.Faulted }
-                        s.interrupted.onJoin { Outcome.Interrupted }
-                        cap.onJoin { Outcome.Cap }
-                    }
-                    capJob.cancel()
-                    s.mark("release")
-                    if (s.cancelled.isCompleted) return discard(s, capture, sink, t, if (s.cancelled.await()) null else "Discarded")
-                    when (end) {
-                        Outcome.Interrupted -> return saveInterrupted(s, record, capture, sink, t)
-                        Outcome.Faulted -> {
-                            machine.fire(DictationTrigger.SocketFault)
-                            return fail(s, record, capture, sink, t, s.faulted.await())
-                        }
-                        Outcome.Cap -> {
-                            machine.fire(DictationTrigger.CapReached)
-                            notifier.toast("Dictation limit", "Stopped after ${settings.maxDictationMinutes} minutes.", ToastKind.Info)
-                        }
-                        else -> machine.fire(DictationTrigger.Release)
-                    }
-
-                    // The pill and its ✕ go at once: from here the dictation finishes (a discard is only possible while
-                    // recording), so the bubble shows it working while the audio tail drains.
-                    publishSession(s, DictationState.Finalising, "Finishing")
-                    capture.stop()
-                    s.frames.close()
-                    if (withTimeoutOrNull(TAIL_DRAIN_MS) { sender.join() } == null) {
-                        logger.warn("Audio tail did not drain within budget")
-                        sender.cancel()
-                    }
-                }
+            // 5. Finalising. The pill and its ✕ go at once: from here the dictation finishes (a discard is only possible
+            // while recording). Nothing said after the release is recorded; the stream sends what is left, reconnecting
+            // for a short while if it is down.
+            publishSession(s, DictationState.Finalising, "Finishing")
+            capture.stop()
+            s.frames.close()
+            s.endRecording(clock(), releaseGraceMs)
+            val ended = withTimeoutOrNull(releaseGraceMs + connectTimeoutMs + TAIL_DRAIN_MS) { stream.await() }
+            if (ended !is StreamEnd.Drained) {
+                stream.cancel()
+                return saveForRetry(s, record, capture, sink, s.transcriber, (ended as? StreamEnd.Lost)?.error ?: TimeoutException("The connection did not come back"))
             }
 
-            // 4. Finalising: graceful handshake bounded by the hard cap.
-            publishSession(s, DictationState.Finalising, "Finishing")
-            val termination = t.shutdown(HANDSHAKE_CAP_MS)
+            val t = ended.transcriber
+            val termination = try {
+                t.shutdown(HANDSHAKE_CAP_MS)
+            } catch (e: IOException) {
+                return saveForRetry(s, record, capture, sink, t, e)
+            }
             s.mark("handshake")
-            // A socket fault after the release is no longer being selected on; without a Termination summary the
-            // transcript may be missing its tail, so save it as Failed (audio kept for Retry) rather than insert it.
-            if (termination == null && s.faulted.isCompleted) return fail(s, record, capture, sink, t, s.faulted.await())
+            // A socket fault after the last frame went out: without a Termination summary the transcript may be missing
+            // its tail, so it is kept for a retry rather than inserted.
+            if (termination == null && ended.fault.isCompleted) return saveForRetry(s, record, capture, sink, t, ended.fault.await())
+            // Audio sent again after a long outage could not all be kept: words may be missing, so the whole recording
+            // is transcribed again instead.
+            if (s.lostAudio) return saveForRetry(s, record, capture, sink, t, IOException("The connection was down too long to send the recording again"))
             if (termination == null) logger.warn("No Termination summary from the streaming session; the transcript may be missing its last words")
             val audioSeconds = termination?.audioDurationSeconds ?: (s.audioDurationMs / 1000.0)
             record.durationMs = s.audioDurationMs.toInt()
-            record.costEstimate = CostEstimator.sttCost(settings.speechModel, billedSeconds(termination, audioSeconds))
+            // After a reconnection the last session's summary covers only its part: the recording's length is the estimate.
+            record.costEstimate = CostEstimator.sttCost(settings.speechModel, if (s.connections > 1) s.audioDurationMs / 1000.0 else billedSeconds(termination, audioSeconds))
             val rawText = s.assembler.finalText
             record.rawTranscript = rawText
 
             // The recording is finished (complete) only once its record is saved: until then its header keeps the
             // "unfinished" marker, so a crash or kill during cleanup or insertion leaves a file the next start
             // recovers into History instead of an orphan the sweep deletes.
-            record.audioPath = sink?.path
+            record.audioPath = if (settings.storeAudio) sink.path else null
 
             if (rawText.isBlank()) {
-                sink?.discard()
+                sink.discard()
                 record.audioPath = null
                 logger.info("Nothing heard (ms since the press: ${s.timings()})")
                 finish(s, DictationTrigger.NothingHeard, "Nothing heard")
@@ -434,7 +391,7 @@ class DictationOrchestrator(
 
             machine.fire(DictationTrigger.HandshakeComplete)
 
-            // 5. Post-processing.
+            // 6. Post-processing.
             publishSession(s, DictationState.PostProcessing, "Cleaning up")
             record.tone = s.tone
             record.level = s.level
@@ -450,7 +407,7 @@ class DictationOrchestrator(
             val badge = if (result.applied || !PostProcessorRouter.needsLlm(s.level, s.tone)) null else "cleanup skipped"
             machine.fire(DictationTrigger.PostProcessed)
 
-            // 6. Inserting. Re-check the focused field; if focus moved to another field, insert there but keep
+            // 7. Inserting. Re-check the focused field; if focus moved to another field, insert there but keep
             // the tone chosen at the start. If focus went nowhere, the original field is tried.
             publishSession(s, DictationState.Inserting, "Inserting")
             val current = captureWithin(jobs)
@@ -487,23 +444,170 @@ class DictationOrchestrator(
             }
 
             record.updatedAt = clock()
-            if (saveRecord(record)) sink?.complete()
+            if (saveRecord(record)) {
+                if (record.audioPath != null) sink.complete() else sink.discard()
+            }
             bumpDictionaryUsage(keyterms, rawText)
-            logger.info("Dictation ${record.status}: ${countWords(record.insertedText)} words, ${"%.1f".format(audioSeconds)}s audio, llm=${result.model ?: "none"} (ms since the press: ${s.timings()})")
+            logger.info("Dictation ${record.status}: ${countWords(record.insertedText)} words, ${"%.1f".format(audioSeconds)}s audio, ${s.connections} connection(s), llm=${result.model ?: "none"} (ms since the press: ${s.timings()})")
             finish(s, trigger, endBadge)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             // Errors too (an ExceptionInInitializerError once escaped this and lost the dictation): keep what was heard.
             logger.error("Dictation session crashed in state ${machine.state}", e)
-            withContext(NonCancellable) { runCatching { fail(s, record, capture, sink, transcriber, e) } }
+            withContext(NonCancellable) { runCatching { fail(s, record, capture, sink, s.transcriber, e) } }
         } finally {
             jobs.cancel()
             runCatching { capture?.close() }
             runCatching { sink?.close() }
-            runCatching { transcriber?.abort() }
+            runCatching { s.transcriber?.abort() }
             finish(s, DictationTrigger.Failed, null)
         }
+    }
+
+    /**
+     * Streams the recording to AssemblyAI for as long as it lasts, reconnecting whenever the connection cannot be made
+     * or drops: the microphone never waits for the network. Audio not yet covered by a closed turn is kept, so a new
+     * connection is sent it again and nothing said during an outage is lost; the new session's turns go after the
+     * closed ones. Ends [StreamEnd.Drained] once every frame of the finished recording is sent, or [StreamEnd.Lost] when
+     * the recording has ended and no connection came within the release grace ([RELEASE_RECONNECT_GRACE_MS]).
+     */
+    private suspend fun stream(s: DictationSession, settings: AppSettings): StreamEnd {
+        var backoff = RECONNECT_FIRST_DELAY_MS
+        var lastError: Throwable? = null
+        while (true) {
+            val budget = s.reconnectBudgetMs(clock())
+            if (budget != null && budget <= 0) return StreamEnd.Lost(lastError ?: TimeoutException("No connection"))
+            val t = transcribers.create()
+            s.transcriber = t
+            val fault = CompletableDeferred<Throwable>()
+            var segmentStartMs = 0L
+            t.onTurn = { turn ->
+                if (s.assembler.ingest(turn)) hub.update { it.copy(liveText = s.assembler.liveText) }
+                // The words a closed turn covers will not be needed again after a reconnection.
+                if (turn.endOfTurn) turn.words?.lastOrNull()?.let { s.confirmUntil(segmentStartMs + it.end.toLong()) }
+            }
+            t.onFault = { fault.complete(it) }
+            s.dropStream = { e -> fault.complete(e) }
+            val connected = try {
+                if (clock() < simulatedOutageUntil) throw IOException("Simulated outage")
+                withTimeout(budget?.coerceAtMost(connectTimeoutMs) ?: connectTimeoutMs) { t.connect(sessionOptions(settings)) }
+                true
+            } catch (e: TimeoutCancellationException) {
+                lastError = TimeoutException("Connection timed out")
+                false
+            } catch (e: CancellationException) {
+                t.abort()
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                false
+            }
+
+            if (!connected) {
+                t.abort()
+                goOffline(s, lastError)
+                delay(minOf(backoff, s.reconnectBudgetMs(clock()) ?: backoff).coerceAtLeast(0))
+                backoff = (backoff * 2).coerceAtMost(RECONNECT_MAX_DELAY_MS)
+                continue
+            }
+
+            segmentStartMs = s.startSegment()
+            if (s.connections == 1) {
+                s.mark("begin")
+                logger.info("Connect latency ${t.connectLatencyMs ?: -1} ms")
+                if (machine.state == DictationState.Arming) {
+                    machine.fire(DictationTrigger.BeginReceived)
+                    publishSession(s, DictationState.Recording, null)
+                }
+            } else {
+                logger.info("Reconnected (connection ${s.connections}); sending again from ${segmentStartMs} ms")
+            }
+            if (s.offline) {
+                s.offline = false
+                hub.update { it.copy(streamOffline = false) }
+            }
+            backoff = RECONNECT_FIRST_DELAY_MS
+            if (sendAll(s, t, fault)) return StreamEnd.Drained(t, fault)
+            lastError = fault.await()
+            t.abort()
+            goOffline(s, lastError)
+        }
+    }
+
+    /** Sends the audio a new connection needs (kept from before an outage), then every frame as it comes. False on a fault. */
+    private suspend fun sendAll(s: DictationSession, t: StreamingTranscriber, fault: CompletableDeferred<Throwable>): Boolean {
+        for (frame in s.keptFrames()) {
+            if (fault.isCompleted) return false
+            t.sendAudio(frame.pcm16)
+        }
+
+        while (true) {
+            val next = select<ChannelResult<AudioFrame>?> {
+                fault.onAwait { null }
+                s.frames.onReceiveCatching { it }
+            } ?: return false
+            val frame = next.getOrNull() ?: return true // closed and empty: everything was sent
+            s.keep(frame)
+            t.sendAudio(frame.pcm16)
+        }
+    }
+
+    /** The bubble tints the recording amber while the stream is down; the user is told what happened when they finish. */
+    private fun goOffline(s: DictationSession, error: Throwable?) {
+        if (!s.offline) {
+            s.offline = true
+            logger.warn("Streaming connection down (${error?.message ?: "unknown"}); still recording, reconnecting")
+            hub.update { it.copy(streamOffline = true) }
+        }
+    }
+
+    /**
+     * Debug hook: drops the current dictation's connection as a network fault would, and refuses new connections for
+     * [outageMs], so the reconnection and the retry after the dictation can be tried on a phone without touching its
+     * network settings.
+     */
+    fun simulateNetworkOutage(outageMs: Long) {
+        simulatedOutageUntil = clock() + outageMs
+        session?.dropStream?.invoke(IOException("Simulated network fault"))
+    }
+
+    /**
+     * The recording is whole but its transcript is not (the connection was down when the user finished and did not
+     * come back in time, or dropped at the very end): keep it as a Failed record with its audio and the words heard so
+     * far, say so now that the user has finished, and transcribe it again by itself once the phone is online.
+     */
+    private suspend fun saveForRetry(s: DictationSession, record: DictationRecord, capture: AudioCapture?, sink: AudioSink?, transcriber: StreamingTranscriber?, error: Throwable) {
+        logger.warn("Dictation kept for a retry: ${error.message}")
+        capture?.stop()
+        s.frames.close()
+        transcriber?.abort()
+        if (sink != null && sink.bytesWritten > 0) record.audioPath = sink.path else sink?.discard()
+        record.status = RecordStatus.Failed
+        record.failureReason = OFFLINE_REASON + (error.message ?: error.javaClass.simpleName)
+        record.rawTranscript = s.assembler.finalText
+        record.tone = s.tone
+        record.level = s.level
+        record.durationMs = s.audioDurationMs.toInt()
+        if (s.connections > 0) record.costEstimate = CostEstimator.sttCost(settings.current.speechModel, s.audioDurationMs / 1000.0)
+        record.updatedAt = clock()
+        when {
+            record.audioPath != null -> if (saveRecord(record)) {
+                sink?.complete()
+                retries.schedule(record.id)
+                notifier.toast("Network dropped", "Your recording is saved. It will be transcribed and copied to the clipboard when you are back online.", ToastKind.Warning)
+            } else {
+                // Left unfinished on purpose: the next start recovers it into History for Retry.
+                notifier.toast("Network dropped", "History could not be written; the recording is kept and will be listed after a restart.", ToastKind.Warning)
+            }
+            record.rawTranscript.isNotBlank() -> {
+                val saved = saveRecord(record)
+                notifier.toast("Network dropped", if (saved) "What was heard so far is saved in History." else "History could not be written.", ToastKind.Warning)
+            }
+            else -> notifier.toast("Network dropped", "Nothing was recorded.", ToastKind.Warning)
+        }
+
+        finish(s, DictationTrigger.Failed, "Saved for retry")
     }
 
     /**
@@ -717,10 +821,6 @@ class DictationOrchestrator(
         }
     }
 
-    private suspend fun sendFrames(s: DictationSession, t: StreamingTranscriber) {
-        for (frame in s.frames) t.sendAudio(frame.pcm16)
-    }
-
     private fun buildSessionOptions(settings: AppSettings) = sessionOptions(settings)
 
     /** The field with focus now, or [ForegroundContext.Unknown] after [lookupTimeoutMs] (an app that does not answer). */
@@ -754,6 +854,7 @@ class DictationOrchestrator(
                 startedAt = s.startedAt,
                 appName = s.context.appName,
                 handsFree = s.handsFree,
+                streamOffline = s.offline,
             ),
         )
     }
@@ -770,12 +871,28 @@ class DictationOrchestrator(
      * without its Termination summary may be missing its end, so it counts as failed: the record keeps its earlier
      * words and stays retryable.
      */
-    suspend fun retry(recordId: Long): Boolean {
+    suspend fun retry(recordId: Long): Boolean = retryRecord(recordId, automatic = false) == RetryResult.Done
+
+    /**
+     * The automatic retry of a dictation the network let down ([saveForRetry]), run by a background job once the phone is
+     * online: the same as Retry in History, but quiet about failures it will try again ([RetryResult.TryLater]: busy, the
+     * network, an unfinished transcription); [lastAttempt] says so when it gives up.
+     */
+    suspend fun retryAutomatically(recordId: Long, lastAttempt: Boolean): RetryResult {
+        val result = retryRecord(recordId, automatic = true)
+        if (result == RetryResult.TryLater && lastAttempt) {
+            notifier.toast("Saved dictation", "It could not be transcribed yet. Use Retry in History.", ToastKind.Warning)
+        }
+
+        return result
+    }
+
+    private suspend fun retryRecord(recordId: Long, automatic: Boolean): RetryResult {
         val record = history.get(recordId)
         val audio = record?.audioPath
         if (record == null || audio.isNullOrEmpty() || !File(audio).exists()) {
-            notifier.toast("Retry", "No audio is stored for this dictation.", ToastKind.Warning)
-            return false
+            if (!automatic) notifier.toast("Retry", "No audio is stored for this dictation.", ToastKind.Warning)
+            return RetryResult.GiveUp
         }
 
         var reserved = false
@@ -797,22 +914,23 @@ class DictationOrchestrator(
                     }
                 }
                 if (busy == null) {
-                    retryStreaming(record, audio, recordId)
+                    retryStreaming(record, audio, recordId, automatic)
                 } else {
-                    notifier.toast("Retry", busy, ToastKind.Warning)
-                    false
+                    if (!automatic) notifier.toast("Retry", busy, ToastKind.Warning)
+                    RetryResult.TryLater
                 }
             }
         } catch (e: RetryStopped) {
             logger.info("Retry of record $recordId stopped: the dictation is being deleted")
-            false
+            RetryResult.GiveUp
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             logger.error("Retry of record $recordId failed", e)
             record.failureReason = "retry: ${e.message}"
             runCatching { history.update(record) }
-            notifier.toast("Retry failed", e.message ?: e.javaClass.simpleName, ToastKind.Error)
-            false
+            val network = e is IOException || e is TimeoutException || e.cause is IOException
+            if (!automatic) notifier.toast("Retry failed", e.message ?: e.javaClass.simpleName, ToastKind.Error)
+            if (network) RetryResult.TryLater else RetryResult.GiveUp
         } finally {
             if (reserved) {
                 synchronized(ownerLock) {
@@ -835,7 +953,7 @@ class DictationOrchestrator(
     /** How [cancelRetry] ends a Retry: told apart from a cancellation of the Retry's caller, which goes on up. */
     private class RetryStopped : CancellationException("the dictation is being deleted")
 
-    private suspend fun retryStreaming(record: DictationRecord, audio: String, recordId: Long): Boolean {
+    private suspend fun retryStreaming(record: DictationRecord, audio: String, recordId: Long, automatic: Boolean): RetryResult {
         val settings = settings.current
         val transcript = transcribeWav(audio, RETRY_REPLAY_SPEED, null)
         record.costEstimate = (record.costEstimate ?: 0.0) + CostEstimator.sttCost(settings.speechModel, billedSeconds(transcript.termination, transcript.wallClockMs / 1000.0))
@@ -844,15 +962,15 @@ class DictationOrchestrator(
             logger.warn("Retry of record $recordId ended without a Termination summary; keeping the earlier transcript")
             record.failureReason = "retry: the transcription did not finish"
             history.update(record)
-            notifier.toast("Retry failed", "The transcription did not finish. The recording is kept; try Retry again.", ToastKind.Warning)
-            return false
+            if (!automatic) notifier.toast("Retry failed", "The transcription did not finish. The recording is kept; try Retry again.", ToastKind.Warning)
+            return RetryResult.TryLater
         }
 
         if (transcript.text.isBlank()) {
             record.failureReason = "retry: nothing heard"
             history.update(record)
-            notifier.toast("Retry", "Nothing was heard in the recording.", ToastKind.Warning)
-            return false
+            notifier.toast(if (automatic) "Saved dictation" else "Retry", "Nothing was heard in the recording.", ToastKind.Warning)
+            return RetryResult.GiveUp
         }
 
         val request = PostProcessRequest(record.level, record.tone, KeytermsSelector.select(settings.dictionary), record.appName, record.url, null, pauseMarkedTranscript = transcript.pauseMarkedText)
@@ -867,9 +985,17 @@ class DictationOrchestrator(
         record.failureReason = if (result.applied) null else result.failureReason
         record.updatedAt = clock()
         record.costEstimate = (record.costEstimate ?: 0.0) + CostEstimator.llmCost(result.model, result.promptTokens, result.completionTokens)
+        // The recording was kept only so it could be transcribed: with "Store audio" off it goes now that it has been.
+        val dropAudio = !settings.storeAudio
+        if (dropAudio) record.audioPath = null
         history.update(record)
-        notifier.toast("Retry complete", "Text copied to the clipboard.", ToastKind.Success)
-        return true
+        if (dropAudio) runCatching { File(audio).delete() }
+        if (automatic) {
+            notifier.toast("Saved dictation transcribed", "The dictation recorded while offline is on the clipboard.", ToastKind.Success)
+        } else {
+            notifier.toast("Retry complete", "Text copied to the clipboard.", ToastKind.Success)
+        }
+        return RetryResult.Done
     }
 
     /** Streams a WAV file through a fresh transcriber session. Used by Retry and the debug stream test. */
@@ -921,7 +1047,14 @@ class DictationOrchestrator(
         }
     }
 
-    private enum class Outcome { Connected, Released, Cancelled, Faulted, Interrupted, Cap }
+    private enum class Outcome { Released, Cancelled, Faulted, Interrupted, Cap }
+
+    /** How [stream] ended: every frame sent on [transcriber] (whose [fault] may still come), or no connection in time. */
+    private sealed interface StreamEnd {
+        class Drained(val transcriber: StreamingTranscriber, val fault: CompletableDeferred<Throwable>) : StreamEnd
+
+        class Lost(val error: Throwable) : StreamEnd
+    }
 
     private sealed interface ControlEvent {
         data class Press(val wavPath: String?) : ControlEvent
@@ -941,6 +1074,8 @@ class DictationOrchestrator(
 
         /** Completes with true for a silent cancel (no badge). */
         val cancelled = CompletableDeferred<Boolean>()
+
+        /** The microphone failed. A network fault never ends the recording (see [stream]). */
         val faulted = CompletableDeferred<Throwable>()
 
         /** The accessibility service went away (see [DictationOrchestrator.interrupt]). */
@@ -963,6 +1098,27 @@ class DictationOrchestrator(
 
         @Volatile var transcriber: StreamingTranscriber? = null
 
+        /** Drops the current connection as a network fault would (the debug outage). */
+        @Volatile var dropStream: ((Throwable) -> Unit)? = null
+
+        /** The stream is down and reconnecting; the recording goes on. */
+        @Volatile var offline = false
+
+        /** Streaming connections made so far (more than one after a reconnection). */
+        @Volatile var connections = 0
+
+        /** Audio that could not be kept for sending again was needed after a reconnection: words may be missing. */
+        @Volatile var lostAudio = false
+
+        @Volatile private var recordingEndedAt: Long? = null
+        @Volatile private var graceMs = RELEASE_RECONNECT_GRACE_MS
+
+        /** Frames sent but not yet covered by a closed turn, with their start (ms into the recording). */
+        private val kept = ArrayDeque<Pair<Long, AudioFrame>>()
+        private var keptBytes = 0L
+        private var sentBytes = 0L
+        private var keptOverflowed = false
+
         /** The bubble's bar height for the latest frame (see [LevelMeter]). */
         @Volatile var lastLevel = 0f
 
@@ -979,6 +1135,52 @@ class DictationOrchestrator(
         fun fault(e: Throwable) = faulted.complete(e)
 
         fun interrupt() = interrupted.complete(Unit)
+
+        /** The microphone stopped (released, capped): from now a connection has [grace] ms to come. */
+        fun endRecording(now: Long, grace: Long) {
+            graceMs = grace
+            recordingEndedAt = now
+        }
+
+        /** Null while recording (reconnect for as long as it lasts); afterwards what is left of the grace. */
+        fun reconnectBudgetMs(now: Long): Long? = recordingEndedAt?.let { graceMs - (now - it) }
+
+        /** A frame about to be sent: kept until a closed turn covers it, the oldest dropped past [MAX_KEPT_AUDIO_MS]. */
+        fun keep(frame: AudioFrame) = synchronized(kept) {
+            kept.addLast(sentBytes * 1000 / BYTES_PER_SECOND to frame)
+            sentBytes += frame.pcm16.size
+            keptBytes += frame.pcm16.size
+            while (keptBytes > MAX_KEPT_AUDIO_MS * BYTES_PER_SECOND / 1000 && kept.size > 1) {
+                keptBytes -= kept.removeFirst().second.pcm16.size
+                keptOverflowed = true
+            }
+        }
+
+        /** A closed turn ends at [ms] into the recording: the frames before it will not be needed again. */
+        fun confirmUntil(ms: Long) = synchronized(kept) {
+            while (kept.isNotEmpty()) {
+                val (start, frame) = kept.first()
+                if (start + frame.pcm16.size * 1000L / BYTES_PER_SECOND > ms) break
+                keptBytes -= kept.removeFirst().second.pcm16.size
+            }
+            // Everything before the turn's end is covered, so older drops no longer matter.
+            if (kept.isEmpty() || kept.first().first <= ms) keptOverflowed = false
+        }
+
+        fun keptFrames(): List<AudioFrame> = synchronized(kept) { kept.map { it.second } }
+
+        /**
+         * A connection was made: returns where its audio starts in the recording. A reconnection sends the kept frames
+         * again, so the transcript drops its open turn (heard again) and numbers the new session's turns after the closed ones.
+         */
+        fun startSegment(): Long = synchronized(kept) {
+            connections++
+            if (connections > 1) {
+                assembler.startSegment()
+                if (keptOverflowed) lostAudio = true
+            }
+            kept.firstOrNull()?.first ?: (sentBytes * 1000 / BYTES_PER_SECOND)
+        }
 
         /** Notes when a phase was reached, for the one timing line logged per dictation (no text). */
         fun mark(phase: String) = synchronized(marks) {
@@ -1020,6 +1222,20 @@ class DictationOrchestrator(
         const val DICTATION_MAX_TURN_SILENCE_MS = 3_600
 
         const val CONNECT_TIMEOUT_MS = 3_000L
+
+        /** After the user finishes, how long a stream that is down may take to come back before the dictation is saved for a retry. */
+        const val RELEASE_RECONNECT_GRACE_MS = 3_000L
+
+        /** Reconnection delays: from this, doubling up to [RECONNECT_MAX_DELAY_MS]. */
+        const val RECONNECT_FIRST_DELAY_MS = 500L
+        const val RECONNECT_MAX_DELAY_MS = 4_000L
+
+        /** The most audio kept for sending again after a reconnection (about 9.6 MB). */
+        const val MAX_KEPT_AUDIO_MS = 5 * 60_000L
+        private const val BYTES_PER_SECOND = AudioFrame.SAMPLE_RATE * 2L
+
+        /** Failure reason of a dictation saved for a retry because the network let it down. */
+        const val OFFLINE_REASON = "Offline: "
 
         /** A field lookup normally takes tens of milliseconds; one that takes this long is given up. */
         const val LOOKUP_TIMEOUT_MS = 5_000L

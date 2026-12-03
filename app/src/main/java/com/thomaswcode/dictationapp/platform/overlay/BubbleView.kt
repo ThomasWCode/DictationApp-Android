@@ -37,6 +37,14 @@ class BubbleView(context: Context) : View(context) {
     /** Height of the level bars (0..1) for the latest frame, already scaled to the user's speaking volume. */
     var level: Float = 0f
 
+    /** Recording with the connection down: amber instead of red (the recording goes on; see DictationOrchestrator.stream). */
+    var offline: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
     /** In hold mode the finger has slid far enough away that releasing will discard. */
     var cancelArmed: Boolean = false
         set(value) {
@@ -112,7 +120,7 @@ class BubbleView(context: Context) : View(context) {
                 drawMic(canvas, pad + d / 2, cy, d, if (mode == Mode.Offline) 0x99FFFFFF.toInt() else WHITE)
             }
             Mode.Recording -> {
-                fill.color = if (cancelArmed) GREY else RED
+                fill.color = if (cancelArmed) GREY else if (offline) AMBER else RED
                 canvas.drawCircle(pad + d / 2, cy, d / 2, fill)
                 if (cancelArmed) drawCross(canvas, pad + d / 2, cy, d * 0.36f, WHITE) else drawBars(canvas, pad + d / 2, cy, d * 0.56f, d * 0.5f, now)
                 animating = true
@@ -128,7 +136,7 @@ class BubbleView(context: Context) : View(context) {
                 fill.color = 0x33FFFFFF
                 canvas.drawCircle(pad + d / 2, cy, inner / 2, fill)
                 drawCross(canvas, pad + d / 2, cy, inner * 0.36f, 0xDDFFFFFF.toInt())
-                fill.color = RED
+                fill.color = if (offline) AMBER else RED
                 val midLeft = pad + d
                 val midRight = pad + w - d
                 rect.set(midLeft + d * 0.06f, top + d * 0.11f, midRight - d * 0.06f, top + d * 0.89f)

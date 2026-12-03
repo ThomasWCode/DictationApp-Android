@@ -113,6 +113,8 @@ data class DictationStatus(
     val appName: String? = null,
     /** True when the dictation was started with a tap and keeps running with nothing held. */
     val handsFree: Boolean = false,
+    /** The connection to the transcriber is down and reconnecting while the recording goes on (the bubble turns amber). */
+    val streamOffline: Boolean = false,
 ) {
     val isActive: Boolean get() = state != DictationState.Idle
 }
@@ -121,6 +123,14 @@ data class DictationStatus(
  * Thread-safe pub/sub between the orchestrator (publisher) and the bubble (subscriber). Keeps the
  * orchestrator free of any UI dependency.
  */
+/** Schedules the automatic retry of a dictation saved because the network let it down (see DictationOrchestrator.saveForRetry). */
+fun interface RetryScheduler {
+    fun schedule(recordId: Long)
+}
+
+/** What an automatic retry came to: done, worth trying again later (busy, offline), or not worth trying again. */
+enum class RetryResult { Done, TryLater, GiveUp }
+
 class StatusHub {
     private val state = MutableStateFlow(DictationStatus())
     private val flashes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)

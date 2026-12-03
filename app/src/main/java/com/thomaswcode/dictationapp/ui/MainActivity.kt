@@ -33,6 +33,7 @@ import com.thomaswcode.dictationapp.DictationApp
 
 class MainActivity : ComponentActivity() {
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,7 +41,12 @@ class MainActivity : ComponentActivity() {
         val graph = (application as DictationApp).graph
         setContent {
             CompositionLocalProvider(LocalGraph provides graph) {
-                DictationTheme { AppNavigation(requestMicrophone = { micPermission.launch(Manifest.permission.RECORD_AUDIO) }) }
+                DictationTheme {
+                    AppNavigation(
+                        requestMicrophone = { micPermission.launch(Manifest.permission.RECORD_AUDIO) },
+                        requestNotifications = { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                    )
+                }
             }
         }
         handleIntent(intent)
@@ -83,7 +89,7 @@ object Routes {
 }
 
 @Composable
-private fun AppNavigation(requestMicrophone: () -> Unit) {
+private fun AppNavigation(requestMicrophone: () -> Unit, requestNotifications: () -> Unit) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
@@ -110,7 +116,7 @@ private fun AppNavigation(requestMicrophone: () -> Unit) {
         },
     ) { padding ->
         NavHost(nav, startDestination = Routes.HOME, modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
-            composable(Routes.HOME) { HomeScreen(nav, requestMicrophone) }
+            composable(Routes.HOME) { HomeScreen(nav, requestMicrophone, requestNotifications) }
             composable(Routes.HISTORY) { HistoryScreen(nav) }
             composable(Routes.HISTORY_DETAIL, arguments = listOf(navArgument("id") { type = NavType.LongType })) {
                 HistoryDetailScreen(it.arguments?.getLong("id") ?: 0L, onBack = { nav.popBackStack() })

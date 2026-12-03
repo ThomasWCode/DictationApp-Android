@@ -6,7 +6,7 @@ right app, tone and status.
 
 ## Setup
 
-- [ ] Fresh install: Home lists AssemblyAI key, Microphone, Bubble, Anthropic key, Keep running.
+- [ ] Fresh install: Home lists AssemblyAI key, Microphone, Bubble, Messages, Anthropic key, Keep running; until Messages is allowed, no toast appears.
 - [ ] Keys saved in Settings › API & models; "Test keys" reports both OK.
 - [ ] Accessibility service switched on (sideloaded APK: App info › ⋮ › Allow restricted settings first).
 - [ ] Home says "Ready" and the "Try it" field shows the bubble when tapped.

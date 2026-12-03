@@ -179,6 +179,12 @@ class PromptBuilderTest {
         PromptBuilder.lowercaseAbbreviations("Btw, the train is late. TBH I'm glad. OMG! Bob and Tbilisi stay."),
     )
 
+    @Test
+    fun lowercasingLeavesUrlsIdentifiersAndDictionaryTermsAlone() = assertEquals(
+        "See https://example.com/FYI and FYI.txt, user@OMG.org, my-IDK-id. FYI stays; btw goes.",
+        PromptBuilder.lowercaseAbbreviations("See https://example.com/FYI and FYI.txt, user@OMG.org, my-IDK-id. FYI stays; BTW goes.", listOf("FYI")),
+    )
+
     /**
      * The golden copy of the prompt, word for word, shared with the Windows app's test: a change to the wording shows up
      * here and must be made in both apps. To update it after a deliberate change, copy build/golden/system-prompt.txt

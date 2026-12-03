@@ -100,11 +100,18 @@ object PromptBuilder {
         }
     }
 
-    /** The abbreviations [conciseInstruction] asks for, written in lowercase whatever the model did. */
-    private val ABBREVIATIONS = Regex("""\b(?i:omg|btw|tbh|idk|imo|fyi|ngl|tbf|lol)\b""")
+    /**
+     * The abbreviations [conciseInstruction] asks for, written in lowercase whatever the model did. Only as words of
+     * prose: not joined to a letter, digit or the marks of a URL, path, address or identifier ("example.com/FYI", "FYI.txt").
+     */
+    private val ABBREVIATIONS = Regex("""(?<![\w/.@:#=\-])(?i:omg|btw|tbh|idk|imo|fyi|ngl|tbf|lol)(?![\w/@=\-]|[.:]\w)""")
 
-    /** The user wants these always in lowercase, even starting a sentence ("Btw" -> "btw"): a guarantee, not a request. */
-    fun lowercaseAbbreviations(text: String): String = ABBREVIATIONS.replace(text) { it.value.lowercase() }
+    /**
+     * The user wants these always in lowercase, even starting a sentence ("Btw" -> "btw"): a guarantee, not a request.
+     * A dictionary term written exactly so ([keepAsIs], "FYI" say) keeps its capitals, as the prompt promises.
+     */
+    fun lowercaseAbbreviations(text: String, keepAsIs: Collection<String> = emptyList()): String =
+        ABBREVIATIONS.replace(text) { m -> if (m.value in keepAsIs) m.value else m.value.lowercase() }
 
     private fun conciseExample(tone: Tone): String =
         "Input: oh my god so I was thinking um you know about the thing on saturday evening and I was just wondering if " +

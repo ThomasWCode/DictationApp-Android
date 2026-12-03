@@ -1000,12 +1000,15 @@ class DictationOrchestrator(
         val request = PostProcessRequest(record.level, record.tone, KeytermsSelector.select(settings.dictionary), record.appName, record.url, null, pauseMarkedTranscript = transcript.pauseMarkedText)
         val result = postProcessor.process(transcript.text, request)
         reportCleanupProblem(result.configurationProblem, result.applied)
-        clipboardGate.withLock { clipboard.setText(result.text) }
+        // An automatic retry takes over the clipboard only soon after the dictation: later, the user has moved on and
+        // the text waits in History instead.
+        val copy = !automatic || clock() - (record.createdAt + record.durationMs) <= AUTO_COPY_WINDOW_MS
+        if (copy) clipboardGate.withLock { clipboard.setText(result.text) }
         record.rawTranscript = transcript.text
         record.cleanedText = if (result.applied) result.text else ""
         record.insertedText = result.text
         record.llmModel = result.model
-        record.status = RecordStatus.CopiedOnly
+        record.status = if (copy) RecordStatus.CopiedOnly else RecordStatus.Transcribed
         record.failureReason = if (result.applied) null else result.failureReason
         record.updatedAt = clock()
         record.costEstimate = (record.costEstimate ?: 0.0) + CostEstimator.llmCost(result.model, result.promptTokens, result.completionTokens, result.cacheReadTokens, result.cacheWriteTokens)
@@ -1015,7 +1018,11 @@ class DictationOrchestrator(
         history.update(record)
         if (dropAudio) runCatching { File(audio).delete() }
         if (automatic) {
-            notifier.toast("Saved dictation transcribed", "The dictation recorded while offline is on the clipboard.", ToastKind.Success)
+            notifier.toast(
+                "Saved dictation transcribed",
+                if (copy) "The dictation recorded while offline is on the clipboard." else "The dictation recorded while offline is in History.",
+                ToastKind.Success,
+            )
         } else {
             notifier.toast("Retry complete", "Text copied to the clipboard.", ToastKind.Success)
         }
@@ -1264,6 +1271,9 @@ class DictationOrchestrator(
 
         /** Failure reason of a dictation saved for a retry because the network let it down. */
         const val OFFLINE_REASON = "Offline: "
+
+        /** An automatic retry copies its text only within this long of the dictation's end; later it goes to History alone. */
+        const val AUTO_COPY_WINDOW_MS = 90_000L
 
         /** A field lookup normally takes tens of milliseconds; one that takes this long is given up. */
         const val LOOKUP_TIMEOUT_MS = 5_000L

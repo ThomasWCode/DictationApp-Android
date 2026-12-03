@@ -5,7 +5,8 @@ import com.thomaswcode.dictationapp.core.cleanup.Tone
 import kotlinx.serialization.Serializable
 import kotlin.math.roundToLong
 
-enum class RecordStatus { Pending, Inserted, CopiedOnly, Failed }
+/** [Transcribed]: an automatic retry finished too long after the dictation to take over the clipboard; the text is in History. */
+enum class RecordStatus { Pending, Inserted, CopiedOnly, Failed, Transcribed }
 
 @Serializable
 enum class RetentionPolicy(val label: String, val millis: Long?) {

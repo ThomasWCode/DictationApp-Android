@@ -10,6 +10,7 @@ import com.thomaswcode.dictationapp.core.cleanup.PostProcessorRouter
 import com.thomaswcode.dictationapp.core.cleanup.SdkAnthropicClients
 import com.thomaswcode.dictationapp.core.insertion.ToastKind
 import com.thomaswcode.dictationapp.core.session.DictationOrchestrator
+import com.thomaswcode.dictationapp.core.session.RetryScheduler
 import com.thomaswcode.dictationapp.core.session.StatusHub
 import com.thomaswcode.dictationapp.core.settings.AppPaths
 import com.thomaswcode.dictationapp.core.settings.JsonSettingsStore
@@ -20,6 +21,7 @@ import com.thomaswcode.dictationapp.platform.AndroidNotifier
 import com.thomaswcode.dictationapp.platform.AppLog
 import com.thomaswcode.dictationapp.platform.HistoryRetention
 import com.thomaswcode.dictationapp.platform.KeystoreSecretStore
+import com.thomaswcode.dictationapp.platform.RetryWorker
 import com.thomaswcode.dictationapp.platform.SqliteHistoryRepository
 import com.thomaswcode.dictationapp.platform.access.AccessibilityBridge
 import com.thomaswcode.dictationapp.platform.audio.AndroidAudioCaptureFactory
@@ -90,6 +92,7 @@ class AppGraph(val app: Application) {
         paths = paths,
         logger = logger,
         hasMicrophonePermission = { app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
+        retries = RetryScheduler { id -> RetryWorker.schedule(app, id) },
     )
 
     fun start() {

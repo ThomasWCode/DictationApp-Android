@@ -21,8 +21,10 @@ import com.thomaswcode.dictationapp.core.settings.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -269,11 +271,21 @@ class LlmPostProcessorTest {
 
     @Test
     fun perAttemptTimeoutMovesToNextModel() = runBlocking {
-        // Room for the SDK's first request on a slow CI runner, which 300 ms was not.
-        server.enqueue(ok("slow").setHeadersDelay(5, TimeUnit.SECONDS))
-        server.enqueue(ok("I think we should ship on Tuesday."))
-        val result = processor(perAttempt = 1_500, total = 8_000).process(raw, request)
-        assertTrue(result.applied)
+        // Answered by model, not in arrival order: on a busy CI runner model a's request can reach the server after it
+        // was given up, and then took the next model's answer.
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.body.readUtf8().contains("\"model\":\"a\"")) ok("slow").setHeadersDelay(5, TimeUnit.SECONDS)
+                else ok("I think we should ship on Tuesday.")
+        }
+        val warnings = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val logger = object : Logger by NoLogger {
+            override fun warn(message: String, error: Throwable?) {
+                warnings.add(message + (error?.let { " ($it, cause ${it.cause})" } ?: ""))
+            }
+        }
+        val result = LlmPostProcessor(SdkAnthropicClients, StaticKeys(), { settings().current }, logger, 3_000, 8_000).process(raw, request)
+        assertTrue("${result.failureReason}: $warnings", result.applied)
         assertEquals("b", result.model)
     }
 

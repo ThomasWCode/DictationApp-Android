@@ -155,6 +155,7 @@ class BubbleController(
         val wasActive = status.isActive
         status = s
         view.level = s.level
+        view.offline = s.streamOffline
         val mode = when (s.state) {
             DictationState.Arming, DictationState.Recording -> if (s.handsFree) BubbleView.Mode.HandsFree else BubbleView.Mode.Recording
             DictationState.Finalising, DictationState.PostProcessing, DictationState.Inserting -> BubbleView.Mode.Processing
@@ -175,7 +176,7 @@ class BubbleController(
             // A badge can combine outcomes ("cleanup skipped · also copied"); the bubble shows the ones it can draw.
             val badge = s.badge
             when {
-                "cleanup skipped" in badge -> view.ring(BubbleView.AMBER)
+                "cleanup skipped" in badge || "Saved for retry" in badge -> view.ring(BubbleView.AMBER)
                 "Failed" in badge -> view.ring(BubbleView.RED)
                 "Nothing heard" in badge -> view.shake()
             }

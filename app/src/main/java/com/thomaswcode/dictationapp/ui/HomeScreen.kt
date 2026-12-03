@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Snooze
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -64,6 +65,8 @@ data class SetupState(
     val micGranted: Boolean = false,
     val accessibilityEnabled: Boolean = false,
     val batteryUnrestricted: Boolean = false,
+    /** Android drops the app's toasts while its notifications are off. */
+    val notificationsAllowed: Boolean = false,
 ) {
     val ready: Boolean get() = hasAssemblyKey && micGranted && accessibilityEnabled
 }
@@ -74,6 +77,7 @@ fun readSetup(context: Context, hasAssemblyKey: Boolean, hasAnthropicKey: Boolea
     micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
     accessibilityEnabled = DictationAccessibilityService.isEnabled(context),
     batteryUnrestricted = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
+    notificationsAllowed = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled(),
 )
 
 fun openAccessibilitySettings(context: Context) {
@@ -85,7 +89,7 @@ fun openAppInfo(context: Context) {
 }
 
 @Composable
-fun HomeScreen(nav: NavHostController, requestMicrophone: () -> Unit) {
+fun HomeScreen(nav: NavHostController, requestMicrophone: () -> Unit, requestNotifications: () -> Unit) {
     val graph = LocalGraph.current
     val context = LocalContext.current
     val settings by graph.settings.flow.collectAsStateWithLifecycle()
@@ -136,7 +140,7 @@ fun HomeScreen(nav: NavHostController, requestMicrophone: () -> Unit) {
             }
         }
 
-        if (!setup.ready || !setup.hasAnthropicKey || !setup.batteryUnrestricted) {
+        if (!setup.ready || !setup.hasAnthropicKey || !setup.batteryUnrestricted || !setup.notificationsAllowed) {
             SectionHeader("Setup")
             Panel {
                 SetupRow(Icons.Rounded.Key, "AssemblyAI key", "Needed for transcription.", setup.hasAssemblyKey, "Add key") { nav.navigate(Routes.API) }
@@ -149,6 +153,14 @@ fun HomeScreen(nav: NavHostController, requestMicrophone: () -> Unit) {
                     "Turn on",
                     secondary = "App info" to { openAppInfo(context) },
                 ) { openAccessibilitySettings(context) }
+                SetupRow(
+                    Icons.Rounded.Notifications,
+                    "Messages",
+                    "Lets DictationApp tell you what happened (a dropped connection, text left on the clipboard). Android hides its messages until this is allowed.",
+                    setup.notificationsAllowed,
+                    "Allow",
+                    onClick = requestNotifications,
+                )
                 SetupRow(Icons.Rounded.AutoFixHigh, "Anthropic key (optional)", "Enables cleanup and tone. Without it the raw transcript is inserted.", setup.hasAnthropicKey, "Add key") { nav.navigate(Routes.API) }
                 SetupRow(
                     Icons.Rounded.BatteryChargingFull,

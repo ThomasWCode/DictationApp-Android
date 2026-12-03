@@ -74,7 +74,7 @@ private val whenFormat = SimpleDateFormat("dd MMM HH:mm", Locale.UK)
 @Composable
 fun statusColor(status: RecordStatus): Color = when (status) {
     RecordStatus.Inserted -> Palette.Success
-    RecordStatus.CopiedOnly -> MaterialTheme.colorScheme.primary
+    RecordStatus.CopiedOnly, RecordStatus.Transcribed -> MaterialTheme.colorScheme.primary
     RecordStatus.Failed -> Palette.Recording
     RecordStatus.Pending -> Palette.Warning
 }
@@ -82,6 +82,7 @@ fun statusColor(status: RecordStatus): Color = when (status) {
 fun statusLabel(status: RecordStatus): String = when (status) {
     RecordStatus.Inserted -> "Inserted"
     RecordStatus.CopiedOnly -> "Copied"
+    RecordStatus.Transcribed -> "Transcribed"
     RecordStatus.Failed -> "Failed"
     RecordStatus.Pending -> "Pending"
 }
@@ -279,6 +280,7 @@ fun HistoryDetailScreen(id: Long, onBack: () -> Unit) {
                     val r = record ?: return@TextButton
                     player.stop()
                     graph.orchestrator.cancelRetry(r.id) // a Retry of it must not go on streaming and copying it
+                    com.thomaswcode.dictationapp.platform.RetryWorker.cancel(graph.app, r.id) // nor an automatic one start
                     scope.launch {
                         graph.history.delete(r.id)
                         r.audioPath?.let { File(it).delete() }

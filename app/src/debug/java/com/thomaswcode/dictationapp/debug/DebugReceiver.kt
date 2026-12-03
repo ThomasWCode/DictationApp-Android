@@ -30,6 +30,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * - SIMULATE  --es path WAV [--ei delay SECONDS]      full dictation with a WAV in place of the microphone,
  *                                                     inserted into whatever field has focus
  * - STREAM_TEST --es path WAV                         stream a WAV and log every turn and the final text
+ * - FAULT_STREAM [--ei seconds 10]                  drop the current dictation's connection as a network fault would,
+ *                                                     and refuse new ones for that long (the recording goes on)
  * - CLEANUP_TEST --es text TEXT [--es level Medium]  run one real cleanup call and log its model, outcome and time
  *                                                     (the cleaned text to logcat only)
  * - DUMP_FOCUS [--es clickId VIEW_ID] [--ez clear true] [--es click TEXT] [--ez text true] [--eia probe 1,21]
@@ -97,6 +99,11 @@ class DebugReceiver : BroadcastReceiver() {
                         pending.finish()
                     }
                 }
+            }
+            ACTION_FAULT_STREAM -> {
+                val seconds = intent.getIntExtra("seconds", 10)
+                graph.orchestrator.simulateNetworkOutage(seconds * 1000L)
+                log.info("Debug: simulated network outage for $seconds s")
             }
             ACTION_CLEANUP_TEST -> {
                 val text = intent.getStringExtra("text") ?: return log.warn("Debug CLEANUP_TEST needs --es text")
@@ -257,6 +264,7 @@ class DebugReceiver : BroadcastReceiver() {
         const val ACTION_SIMULATE = "com.thomaswcode.dictationapp.debug.SIMULATE"
         const val ACTION_STREAM_TEST = "com.thomaswcode.dictationapp.debug.STREAM_TEST"
         const val ACTION_CLEANUP_TEST = "com.thomaswcode.dictationapp.debug.CLEANUP_TEST"
+        const val ACTION_FAULT_STREAM = "com.thomaswcode.dictationapp.debug.FAULT_STREAM"
         const val ACTION_DUMP_FOCUS = "com.thomaswcode.dictationapp.debug.DUMP_FOCUS"
         const val ACTION_DUMP_WINDOWS = "com.thomaswcode.dictationapp.debug.DUMP_WINDOWS"
     }

@@ -269,11 +269,14 @@ class LlmPostProcessorTest {
 
     @Test
     fun perAttemptTimeoutMovesToNextModel() = runBlocking {
-        // Room for the SDK's first request on a slow CI runner, which 300 ms was not.
+        // The SDK's first response in a JVM loads its JSON and reflection classes, which can take over the attempt's
+        // time on a slow CI runner: one call beforehand, so only the delayed response can time out.
+        server.enqueue(ok("I think we should ship on Tuesday."))
+        assertTrue(processor().process(raw, request).applied)
         server.enqueue(ok("slow").setHeadersDelay(5, TimeUnit.SECONDS))
         server.enqueue(ok("I think we should ship on Tuesday."))
         val result = processor(perAttempt = 1_500, total = 8_000).process(raw, request)
-        assertTrue(result.applied)
+        assertTrue(result.failureReason ?: "not applied", result.applied)
         assertEquals("b", result.model)
     }
 

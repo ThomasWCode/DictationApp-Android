@@ -24,9 +24,10 @@ interface StreamingTranscriber {
 
     /**
      * Graceful shutdown: silence tail -> ForceEndpoint -> wait for end_of_turn -> Terminate -> wait for
-     * Termination, bounded by [hardCapMs]. Returns the Termination summary when received.
+     * Termination, bounded by [hardCapMs]. Returns the Termination summary when received. [onTurnsClosed] is called as
+     * soon as the closing turn is in (the transcript is then whole), before the summary, so the caller can go on.
      */
-    suspend fun shutdown(hardCapMs: Long): TerminationMessage?
+    suspend fun shutdown(hardCapMs: Long, onTurnsClosed: (() -> Unit)? = null): TerminationMessage?
 
     /** Closes the socket immediately without the handshake (cancel / discarded session). */
     fun abort()

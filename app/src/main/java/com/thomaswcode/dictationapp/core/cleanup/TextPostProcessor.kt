@@ -24,6 +24,9 @@ data class PostProcessResult(
      * retired model), set even when a fallback model covered for it, so the user can be told once.
      */
     val configurationProblem: String? = null,
+    /** Prompt tokens read from the cache (billed at a tenth) and written to it (billed at 1.25 times). */
+    val cacheReadTokens: Int? = null,
+    val cacheWriteTokens: Int? = null,
 ) {
     companion object {
         fun passthrough(text: String) = PostProcessResult(text, false, null, null)
@@ -32,6 +35,9 @@ data class PostProcessResult(
 
 interface TextPostProcessor {
     suspend fun process(rawTranscript: String, request: PostProcessRequest): PostProcessResult
+
+    /** Makes the connection ready while the user speaks, so the call after the release does not pay for it. */
+    suspend fun warmUp() = Unit
 }
 
 /** Spoken-command normalisation only; no network. */
@@ -51,6 +57,9 @@ class PostProcessorRouter(
         } else {
             passthrough.process(rawTranscript, request)
         }
+
+    /** Warmed whatever the style: the app rule that decides it is only known once the field lookup returns. */
+    override suspend fun warmUp() = llm.warmUp()
 
     companion object {
         fun needsLlm(level: CleanupLevel, tone: Tone): Boolean = level != CleanupLevel.None || tone != Tone.Neutral

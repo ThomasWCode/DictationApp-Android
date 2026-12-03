@@ -95,7 +95,7 @@ class AssemblyAiStreamingTranscriber(
         sendText(payload.toString())
     }
 
-    override suspend fun shutdown(hardCapMs: Long): TerminationMessage? {
+    override suspend fun shutdown(hardCapMs: Long, onTurnsClosed: (() -> Unit)?): TerminationMessage? {
         val ws = socket
         if (ws == null || !open) {
             // The socket died after the user released: the transcript may be missing its tail.
@@ -118,6 +118,9 @@ class AssemblyAiStreamingTranscriber(
                 ws.send("""{"type":"ForceEndpoint"}""")
                 if (withTimeoutOrNull(if (hadOpenTurn) END_OF_TURN_WAIT_OPEN_MS else END_OF_TURN_WAIT_CLOSED_MS) { runCatching { eot.await() }.getOrNull() } == null) {
                     logger.info("No end_of_turn after ForceEndpoint within budget (open turn: $hadOpenTurn)")
+                } else {
+                    // The closing turn is in: the transcript is whole, and the caller need not wait for the summary.
+                    onTurnsClosed?.invoke()
                 }
 
                 // 3. Terminate and wait for the summary.

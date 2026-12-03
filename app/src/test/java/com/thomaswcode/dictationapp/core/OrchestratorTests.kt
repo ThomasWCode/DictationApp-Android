@@ -13,6 +13,7 @@ import com.thomaswcode.dictationapp.core.cleanup.PostProcessResult
 import com.thomaswcode.dictationapp.core.cleanup.TextPostProcessor
 import com.thomaswcode.dictationapp.core.cleanup.Tone
 import com.thomaswcode.dictationapp.core.dictionary.DictionaryTerm
+import com.thomaswcode.dictationapp.core.history.CostEstimator
 import com.thomaswcode.dictationapp.core.history.DictationRecord
 import com.thomaswcode.dictationapp.core.history.HistoryRepository
 import com.thomaswcode.dictationapp.core.history.HistoryStats
@@ -160,7 +161,17 @@ class FakeTranscriber(private val autoConnect: Boolean = false, private val auto
 
     override fun updateConfiguration(keyterms: List<String>?, prompt: String?) = Unit
 
-    override suspend fun shutdown(hardCapMs: Long): TerminationMessage? {
+    /** When set, the closing turn is reported at once and the summary waits for this gate (the real order). */
+    @Volatile var summaryGate: CompletableDeferred<Unit>? = null
+
+    override suspend fun shutdown(hardCapMs: Long, onTurnsClosed: (() -> Unit)?): TerminationMessage? {
+        summaryGate?.let { gate ->
+            shutdownCalled = true
+            onTurnsClosed?.invoke()
+            gate.await()
+            return TerminationMessage(audioDurationSeconds = 3.0, sessionDurationSeconds = sessionSeconds)
+        }
+
         shutdownCalled = true
         shutdownError?.let { throw it }
         if (faultBeforeShutdown) {
@@ -1238,6 +1249,28 @@ class DictationOrchestratorTest {
         assertEquals("the earlier, longer words", record.rawTranscript)
         assertTrue(record.failureReason!!.contains("did not finish"))
         assertTrue(clipboard.texts.isEmpty())
+    }
+
+    @Test
+    fun theCleanupStartsOnceTheClosingTurnIsInBeforeTheSummary() {
+        start()
+        orchestrator.press()
+        val t = transcriber
+        t.summaryGate = CompletableDeferred()
+        t.sessionSeconds = 4.0
+        t.completeConnect()
+        waitForState(DictationState.Recording)
+        capture.emit(1)
+        t.raiseTurn(0, "Early words.", endOfTurn = true, formatted = true)
+        orchestrator.release()
+        // Inserted while the summary is still on its way.
+        waitFor("inserted before the summary") { inserter.inserted.isNotEmpty() }
+        t.summaryGate!!.complete(Unit)
+        waitForIdleSession()
+        val record = history.records.single()
+        assertEquals("Early words.", record.rawTranscript)
+        // The summary still sets the billed length, once it arrives.
+        assertEquals(CostEstimator.sttCost(settings.current.speechModel, 4.0), record.costEstimate!!, 1e-9)
     }
 
     @Test

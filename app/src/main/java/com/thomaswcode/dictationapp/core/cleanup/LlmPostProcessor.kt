@@ -4,10 +4,13 @@ import com.anthropic.client.AnthropicClientAsync
 import com.anthropic.client.okhttp.AnthropicOkHttpClientAsync
 import com.anthropic.errors.AnthropicIoException
 import com.anthropic.errors.AnthropicServiceException
+import com.anthropic.models.messages.CacheControlEphemeral
 import com.anthropic.models.messages.Message
+import com.anthropic.models.messages.MessageCountTokensParams
 import com.anthropic.models.messages.MessageCreateParams
 import com.anthropic.models.messages.OutputConfig
 import com.anthropic.models.messages.StopReason
+import com.anthropic.models.messages.TextBlockParam
 import com.anthropic.models.messages.ThinkingConfigBetweenTools
 import com.anthropic.models.messages.ThinkingConfigDisabled
 import com.thomaswcode.dictationapp.core.transcription.TranscriptAssembler
@@ -66,6 +69,31 @@ class LlmPostProcessor(
 ) : TextPostProcessor {
     private val clientLock = Any()
     private var cachedClient: Pair<String, AnthropicClientAsync>? = null
+
+    /** When a call last went out (System.nanoTime), 0 for never: its connection is still pooled for a while. */
+    @Volatile private var lastCallAt = 0L
+
+    /**
+     * Makes the connection to the API ready while the user speaks: a token count (free, no model run) on the client the
+     * cleanup will use, so the call after the release finds the TLS connection open and, the first time, the SDK
+     * loaded (the first call on the phone took 1.6 s against 0.8 s warm). Skipped when a call went out in the last
+     * [WARM_WINDOW_MS] or without a key; failures are ignored.
+     */
+    override suspend fun warmUp() {
+        val key = keys.llmKey() ?: return
+        val model = modelChain(null).firstOrNull() ?: return
+        val last = lastCallAt
+        if (last != 0L && (System.nanoTime() - last) / 1_000_000 < WARM_WINDOW_MS) return
+        lastCallAt = System.nanoTime()
+        try {
+            withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                client(key).messages().countTokens(MessageCountTokensParams.builder().model(model).addUserMessage("warm up").build()).await()
+            }
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException || e is VirtualMachineError) throw e
+            logger.debug("Warming the cleanup connection failed: ${e.message}")
+        }
+    }
 
     fun modelChain(overrideModel: String?): List<String> {
         val s = settings()
@@ -146,8 +174,9 @@ class LlmPostProcessor(
                         }
 
                         val elapsed = (System.nanoTime() - started) / 1_000_000
-                        logger.info("LLM cleanup via $model in $elapsed ms (level=${request.level}, tone=${request.tone}, pauses=$pauseMarkers, stop=${stop ?: "none"}, tokens=${parsed.inputTokens}+${parsed.outputTokens})")
-                        return@withTimeout PostProcessResult(validation.text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem)
+                        lastCallAt = System.nanoTime()
+                        logger.info("LLM cleanup via $model in $elapsed ms (level=${request.level}, tone=${request.tone}, pauses=$pauseMarkers, stop=${stop ?: "none"}, tokens=${parsed.inputTokens}+${parsed.outputTokens}, cache read ${parsed.cacheRead} write ${parsed.cacheWrite})")
+                        return@withTimeout PostProcessResult(validation.text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem, parsed.cacheRead, parsed.cacheWrite)
                     } catch (e: AnthropicServiceException) {
                         val code = e.statusCode()
                         val body = runCatching { e.body().toString() }.getOrNull()
@@ -224,20 +253,29 @@ class LlmPostProcessor(
 
     data class ProbeResult(val code: Int?, val text: String)
 
-    private data class ChatResult(val content: String, val inputTokens: Int?, val outputTokens: Int?, val stopReason: String?)
+    private data class ChatResult(val content: String, val inputTokens: Int?, val outputTokens: Int?, val stopReason: String?, val cacheRead: Int = 0, val cacheWrite: Int = 0)
 
     private fun parse(message: Message): ChatResult {
         // Read by type, never by position: a thinking block can come first.
         val content = message.content().mapNotNull { block -> block.text().orElse(null)?.text() }.joinToString("")
         val usage = message.usage()
-        return ChatResult(content, usage.inputTokens().toInt(), usage.outputTokens().toInt(), message.stopReason().orElse(null)?.toString())
+        return ChatResult(
+            content,
+            usage.inputTokens().toInt(),
+            usage.outputTokens().toInt(),
+            message.stopReason().orElse(null)?.toString(),
+            usage.cacheReadInputTokens().orElse(0L).toInt(),
+            usage.cacheCreationInputTokens().orElse(0L).toInt(),
+        )
     }
 
     private fun requestParams(model: String, systemPrompt: String, transcript: String): MessageCreateParams =
         MessageCreateParams.builder()
             .model(model)
             .maxTokens(maxTokensFor(transcript).toLong())
-            .system(systemPrompt)
+            // Cached: the same app and settings send the same prompt, so the next dictation reads it at a tenth of the
+            // price and a little faster (about 1,000 tokens, over Haiku 5.5's 512-token minimum).
+            .systemOfTextBlockParams(listOf(TextBlockParam.builder().text(systemPrompt).cacheControl(CacheControlEphemeral.builder().build()).build()))
             .addUserMessage(userMessage(transcript))
             .apply { applyThinking(this, model) }
             .build()
@@ -246,6 +284,9 @@ class LlmPostProcessor(
         const val PER_ATTEMPT_TIMEOUT_MS = 4_000L
         const val TOTAL_TIMEOUT_MS = 8_000L
         private const val PROBE_TIMEOUT_MS = 15_000L
+
+        /** How long a connection stays warm after a call (connections idle longer may have been closed). */
+        const val WARM_WINDOW_MS = 30_000L
 
         /** The transcript as the model receives it: data between tags, with no request of ours around it to answer. */
         fun userMessage(transcript: String): String = "<transcript>\n$transcript\n</transcript>"

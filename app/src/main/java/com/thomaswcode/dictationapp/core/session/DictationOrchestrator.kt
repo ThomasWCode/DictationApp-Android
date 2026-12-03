@@ -269,6 +269,8 @@ class DictationOrchestrator(
             capture.start()
             s.mark("mic")
             publishSession(s, DictationState.Arming, "Listening")
+            // The cleanup's connection (and, the first time, its client) is made ready while the user speaks.
+            jobs.launch { postProcessor.warmUp() }
 
             // 2. The stream to AssemblyAI: it connects (its TLS and session setup overlaps the field lookup below) and
             // reconnects whenever the connection cannot be made or drops, while the microphone keeps recording. A
@@ -356,23 +358,35 @@ class DictationOrchestrator(
             }
 
             val t = ended.transcriber
-            val termination = try {
-                t.shutdown(HANDSHAKE_CAP_MS)
-            } catch (e: IOException) {
-                return saveForRetry(s, record, capture, sink, t, e)
+            // The handshake runs on while the cleanup starts: once the closing turn is in, the transcript is whole and only
+            // the Termination summary (the billed length) is still to come. Without a closing turn in time, the whole
+            // handshake is waited for as before, so a tail still on its way is not lost.
+            val turnsClosed = CompletableDeferred<Unit>()
+            val handshake = jobs.async { runCatching { t.shutdown(HANDSHAKE_CAP_MS) { turnsClosed.complete(Unit) } } }
+            val early = select<Boolean> {
+                turnsClosed.onJoin { true }
+                handshake.onJoin { false }
             }
-            s.mark("handshake")
-            // A socket fault after the last frame went out: without a Termination summary the transcript may be missing
-            // its tail, so it is kept for a retry rather than inserted.
-            if (termination == null && ended.fault.isCompleted) return saveForRetry(s, record, capture, sink, t, ended.fault.await())
+            var termination: TerminationMessage? = null
+            if (early) {
+                s.mark("turns")
+            } else {
+                val shut = handshake.await()
+                when (val e = shut.exceptionOrNull()) {
+                    null -> termination = shut.getOrNull()
+                    is IOException -> return saveForRetry(s, record, capture, sink, t, e)
+                    else -> throw e
+                }
+                s.mark("handshake")
+                // A socket fault after the last frame went out: without a Termination summary the transcript may be
+                // missing its tail, so it is kept for a retry rather than inserted.
+                if (termination == null && ended.fault.isCompleted) return saveForRetry(s, record, capture, sink, t, ended.fault.await())
+            }
             // Audio sent again after a long outage could not all be kept: words may be missing, so the whole recording
             // is transcribed again instead.
             if (s.lostAudio) return saveForRetry(s, record, capture, sink, t, IOException("The connection was down too long to send the recording again"))
-            if (termination == null) logger.warn("No Termination summary from the streaming session; the transcript may be missing its last words")
-            val audioSeconds = termination?.audioDurationSeconds ?: (s.audioDurationMs / 1000.0)
+            if (termination == null && !early) logger.warn("No Termination summary from the streaming session; the transcript may be missing its last words")
             record.durationMs = s.audioDurationMs.toInt()
-            // After a reconnection the last session's summary covers only its part: the recording's length is the estimate.
-            record.costEstimate = CostEstimator.sttCost(settings.speechModel, if (s.connections > 1) s.audioDurationMs / 1000.0 else billedSeconds(termination, audioSeconds))
             val rawText = s.assembler.finalText
             record.rawTranscript = rawText
 
@@ -397,20 +411,21 @@ class DictationOrchestrator(
             record.level = s.level
             val keyterms = KeytermsSelector.select(settings.dictionary)
             val request = PostProcessRequest(s.level, s.tone, keyterms, s.context.appName, s.context.url, s.rule.hint, pauseMarkedTranscript = s.assembler.pauseMarkedText)
+            // The focused field is looked up again while the model works (a lookup usually takes a fraction of a second).
+            val fieldNow = jobs.async { captureWithin(jobs) }
             val result = postProcessor.process(rawText, request)
             s.mark("cleanup")
             reportCleanupProblem(result.configurationProblem, result.applied)
             record.cleanedText = if (result.applied) result.text else ""
             record.llmModel = result.model
             record.failureReason = if (result.applied) null else result.failureReason
-            record.costEstimate = (record.costEstimate ?: 0.0) + CostEstimator.llmCost(result.model, result.promptTokens, result.completionTokens)
             val badge = if (result.applied || !PostProcessorRouter.needsLlm(s.level, s.tone)) null else "cleanup skipped"
             machine.fire(DictationTrigger.PostProcessed)
 
             // 7. Inserting. Re-check the focused field; if focus moved to another field, insert there but keep
             // the tone chosen at the start. If focus went nowhere, the original field is tried.
             publishSession(s, DictationState.Inserting, "Inserting")
-            val current = captureWithin(jobs)
+            val current = fieldNow.await()
             val target = if (current.isEditable) current else s.context
             // Tone and cleanup stay as chosen at the start, but how the text goes in depends on where it lands:
             // finishing in Gmail after starting in a plain editor must use Gmail's rule (e.g. Paste). An address that
@@ -443,6 +458,12 @@ class DictationOrchestrator(
                 }
             }
 
+            // The summary has long arrived by now (it was on its way during the cleanup); it only sets the cost.
+            if (early) termination = withTimeoutOrNull(TERMINATION_AFTER_TURNS_MS) { handshake.await().getOrNull() }
+            val audioSeconds = termination?.audioDurationSeconds ?: (s.audioDurationMs / 1000.0)
+            // After a reconnection the last session's summary covers only its part: the recording's length is the estimate.
+            record.costEstimate = CostEstimator.sttCost(settings.speechModel, if (s.connections > 1) s.audioDurationMs / 1000.0 else billedSeconds(termination, audioSeconds)) +
+                CostEstimator.llmCost(result.model, result.promptTokens, result.completionTokens, result.cacheReadTokens, result.cacheWriteTokens)
             record.updatedAt = clock()
             if (saveRecord(record)) {
                 if (record.audioPath != null) sink.complete() else sink.discard()
@@ -1245,6 +1266,9 @@ class DictationOrchestrator(
         /** A field lookup normally takes tens of milliseconds; one that takes this long is given up. */
         const val LOOKUP_TIMEOUT_MS = 5_000L
         const val HANDSHAKE_CAP_MS = 2_500L
+
+        /** How long the Termination summary is still awaited after an insertion that went ahead at the closing turn. */
+        const val TERMINATION_AFTER_TURNS_MS = 1_000L
 
         /**
          * Replay pace for Retry: real time. AssemblyAI processes streamed audio at about 1.25x real time at most and then

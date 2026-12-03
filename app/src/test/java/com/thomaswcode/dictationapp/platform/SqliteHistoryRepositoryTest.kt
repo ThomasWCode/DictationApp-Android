@@ -63,6 +63,33 @@ class SqliteHistoryRepositoryTest {
     }
 
     @Test
+    fun theShortenedFlagRoundTrips(): Unit = runBlocking {
+        val id = repo.insert(record("Shortened.").copy(shortened = true))
+        assertTrue(repo.get(id)!!.shortened)
+        repo.update(repo.get(id)!!.apply { shortened = false })
+        assertFalse(repo.get(id)!!.shortened)
+    }
+
+    @Test
+    fun aVersion1DatabaseGainsTheShortenedColumn(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        context.openOrCreateDatabase("v1-history.db", 0, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE dictations (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, " +
+                    "raw_transcript TEXT NOT NULL, cleaned_text TEXT NOT NULL DEFAULT '', inserted_text TEXT NOT NULL DEFAULT '', tone TEXT NOT NULL, " +
+                    "level TEXT NOT NULL, package_name TEXT, app_label TEXT, window_title TEXT, url TEXT, duration_ms INTEGER NOT NULL DEFAULT 0, " +
+                    "audio_path TEXT, cost_estimate REAL, status TEXT NOT NULL, llm_model TEXT, failure_reason TEXT, ai_edit_undone INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL("INSERT INTO dictations (created_at, updated_at, raw_transcript, tone, level, status) VALUES (1, 1, 'old words', 'Neutral', 'Light', 'Inserted')")
+            db.version = 1
+        }
+
+        val old = SqliteHistoryRepository(context, "v1-history.db").get(1)!!
+        assertEquals("old words", old.rawTranscript)
+        assertFalse(old.shortened)
+    }
+
+    @Test
     fun searchUsesFullTextIndexWithPrefixMatching(): Unit = runBlocking {
         repo.insert(record("Please start isoniazid today.", createdAt = 1))
         repo.insert(record("Lunch at noon?", createdAt = 2))

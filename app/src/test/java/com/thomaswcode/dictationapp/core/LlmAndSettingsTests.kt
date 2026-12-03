@@ -278,8 +278,14 @@ class LlmPostProcessorTest {
                 if (request.body.readUtf8().contains("\"model\":\"a\"")) ok("slow").setHeadersDelay(5, TimeUnit.SECONDS)
                 else ok("I think we should ship on Tuesday.")
         }
-        val result = processor(perAttempt = 3_000, total = 8_000).process(raw, request)
-        assertTrue(result.failureReason ?: "not applied", result.applied)
+        val warnings = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val logger = object : Logger by NoLogger {
+            override fun warn(message: String, error: Throwable?) {
+                warnings.add(message + (error?.let { " ($it, cause ${it.cause})" } ?: ""))
+            }
+        }
+        val result = LlmPostProcessor(SdkAnthropicClients, StaticKeys(), { settings().current }, logger, 3_000, 8_000).process(raw, request)
+        assertTrue("${result.failureReason}: $warnings", result.applied)
         assertEquals("b", result.model)
     }
 

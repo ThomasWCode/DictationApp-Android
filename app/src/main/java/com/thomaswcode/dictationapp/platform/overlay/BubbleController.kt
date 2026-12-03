@@ -59,6 +59,10 @@ class BubbleController(
     private val target = SnoozeTargetView(context)
     private val params = overlayParams(touchable = true)
     private val targetParams = overlayParams(touchable = false)
+
+    /** The shorten button under the pill's check mark (hands-free only), in a window of its own. */
+    private val shorten = ShortenButtonView(context)
+    private val shortenParams = overlayParams(touchable = true).apply { title = "DictationApp shorten" }
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         context.getSystemService(VibratorManager::class.java)?.defaultVibrator
@@ -105,8 +109,15 @@ class BubbleController(
         params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         view.setOnTouchListener { _, ev -> onTouch(ev) }
         target.visibility = View.GONE
+        shorten.visibility = View.GONE
+        shortenParams.flags = shortenParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        shorten.setOnClickListener {
+            orchestrator.releaseShortened()
+            haptic(VibrationEffect.EFFECT_CLICK)
+        }
         wm.addView(view, params)
         wm.addView(target, targetParams)
+        wm.addView(shorten, shortenParams)
         attached = true
     }
 
@@ -116,6 +127,7 @@ class BubbleController(
         snapAnimator?.cancel()
         runCatching { wm.removeViewImmediate(view) }
         runCatching { wm.removeViewImmediate(target) }
+        runCatching { wm.removeViewImmediate(shorten) }
         attached = false
         visible = false
     }
@@ -124,6 +136,7 @@ class BubbleController(
         settings = s
         val percent = s.bubbleSizePercent.coerceIn(AppSettings.BUBBLE_MIN_PERCENT, AppSettings.BUBBLE_MAX_PERCENT)
         view.diameter = AppSettings.BUBBLE_BASE_DP * percent / 100f * density
+        shorten.diameter = view.diameter
         target.diameter = TARGET_DP * density
         if (!s.bubbleShrinkWhenIdle) setShrunk(false) else scheduleShrink()
         if (visible) {
@@ -188,6 +201,33 @@ class BubbleController(
         }
 
         refreshVisibility()
+        placeShorten()
+    }
+
+    /** Hands-free: the button sits under the check mark, so the pill rests this much higher than the bubble would. */
+    private fun shortenHeight(): Float =
+        if (view.mode == BubbleView.Mode.HandsFree) view.diameter * ShortenButtonView.GAP_FRACTION + shorten.size else 0f
+
+    /**
+     * Shows the shorten button under the pill's check mark while a hands-free dictation records, and hides it otherwise
+     * (also making its window untouchable, so it never takes a tap meant for the app underneath).
+     */
+    private fun placeShorten() {
+        if (!attached) return
+        val show = visible && view.mode == BubbleView.Mode.HandsFree &&
+            (status.state == DictationState.Arming || status.state == DictationState.Recording)
+        if (show) {
+            val checkCenterX = params.x + view.pad + view.pillWidth - view.diameter / 2
+            shortenParams.x = (checkCenterX - shorten.pad - shorten.size / 2).roundToInt()
+            shortenParams.y = (params.y + view.pad + view.diameter + view.diameter * ShortenButtonView.GAP_FRACTION - shorten.pad).roundToInt()
+            shortenParams.flags = shortenParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            shorten.visibility = View.VISIBLE
+        } else {
+            shortenParams.flags = shortenParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            shorten.visibility = View.GONE
+        }
+
+        safeUpdate(shorten, shortenParams)
     }
 
     private fun shouldShow(): Boolean {
@@ -220,6 +260,7 @@ class BubbleController(
             hideTarget()
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             safeUpdate(view, params)
+        placeShorten()
             view.animate().alpha(0f).setDuration(120).withEndAction { if (!visible) view.visibility = View.GONE }.start()
         }
 
@@ -236,6 +277,7 @@ class BubbleController(
         params.x = x
         params.y = y
         safeUpdate(view, params)
+        placeShorten()
         updatePivot()
     }
 
@@ -246,13 +288,14 @@ class BubbleController(
         val margin = EDGE_MARGIN_DP * density
         val x = if (settings.bubbleSide == BubbleSide.Right) screen.width() - margin - view.contentWidth - pad else margin - pad
         val kb = anchor.keyboardTop
+        val below = shortenHeight()
         val y = if (kb != null) {
-            kb - settings.bubbleOffsetDp * density - d - pad
+            kb - settings.bubbleOffsetDp * density - d - pad - below
         } else {
             screen.height() * settings.bubbleYFraction - d / 2 - pad
         }
         val minY = TOP_INSET_DP * density - pad
-        val maxY = screen.height() - d - pad
+        val maxY = screen.height() - d - pad - below
         return x.roundToInt() to y.coerceIn(minY, maxOf(minY, maxY)).roundToInt()
     }
 
@@ -295,6 +338,7 @@ class BubbleController(
                     params.x = (startX + dx).roundToInt()
                     params.y = (startY + dy).roundToInt()
                     safeUpdate(view, params)
+        placeShorten()
                     updateTargetProximity()
                 } else if (pressed) {
                     val armed = distance > view.diameter * CANCEL_DISTANCE_FACTOR
@@ -401,6 +445,7 @@ class BubbleController(
                 params.x = (fromX + (target.first - fromX) * f).roundToInt()
                 params.y = (fromY + (target.second - fromY) * f).roundToInt()
                 safeUpdate(view, params)
+        placeShorten()
             }
             start()
         }

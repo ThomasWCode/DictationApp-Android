@@ -263,6 +263,19 @@ class OutputValidatorTest {
         assertTrue(OutputValidator.validate("here is the plan for the trip on monday", "Here is the plan for the trip on Monday.").isValid)
         // A banned opening is only the speaker's as a whole word: "measure" does not excuse "Sure".
         assertFalse(OutputValidator.validate("measure the room twice before we buy it", "Sure! Measure the room twice before we buy it.").isValid)
+        // Past the fillers they started with.
+        assertTrue(OutputValidator.validate("um sorry I'm running late again today", "Sorry, I'm running late again today.").isValid)
+    }
+
+    @Test
+    fun aBannedWordLaterInTheDictationDoesNotExcuseItAsTheOpening() =
+        assertFalse(OutputValidator.validate("make sure the report is ready by Friday", "Sure, here is the cleaned text: make sure the report is ready by Friday.").isValid)
+
+    @Test
+    fun formalToneWritingOutAContractionIsNotARefusal() {
+        assertTrue(OutputValidator.validate("I can't attend the meeting tomorrow", "I cannot attend the meeting tomorrow.").isValid)
+        assertTrue(OutputValidator.validate("I'm unable to come on monday", "I am unable to come on Monday.").isValid)
+        assertTrue(OutputValidator.validate("we won't ship it on friday", "We will not ship it on Friday.").isValid)
     }
 
     @Test

@@ -191,17 +191,18 @@ class LlmPostProcessor(
     }
 
     /**
-     * A tiny request to [model] with [key], for Settings' "Test keys": "OK", or what went wrong in a few words. Proves
-     * the key and each model of the chain together, so a fallback that would fail is found now rather than mid-dictation.
+     * A tiny request to [model] with [key] at [endpoint] (as typed in Settings, saved or not), for Settings' "Test keys":
+     * "OK", or what went wrong in a few words. Proves the key and each model of the chain together, so a fallback that
+     * would fail is found now rather than mid-dictation.
      */
-    suspend fun probe(key: String, model: String): ProbeResult = try {
+    suspend fun probe(key: String, model: String, endpoint: String = baseUrl): ProbeResult = try {
         val params = MessageCreateParams.builder()
             .model(model)
             .maxTokens(16)
             .addUserMessage("Reply OK")
             .apply { applyThinking(this, model) }
             .build()
-        val message = withTimeoutOrNull(PROBE_TIMEOUT_MS) { clients.create(key, baseUrl, PROBE_TIMEOUT_MS).let { c -> try { c.messages().create(params).await() } finally { c.close() } } }
+        val message = withTimeoutOrNull(PROBE_TIMEOUT_MS) { clients.create(key, endpoint.trim().trimEnd('/').ifEmpty { AppSettings.DEFAULT_LLM_BASE_URL }, PROBE_TIMEOUT_MS).let { c -> try { c.messages().create(params).await() } finally { c.close() } } }
         if (message == null) ProbeResult(null, "timed out") else ProbeResult(200, "OK")
     } catch (e: AnthropicServiceException) {
         val code = e.statusCode()

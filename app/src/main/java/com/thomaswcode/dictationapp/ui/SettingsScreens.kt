@@ -440,6 +440,7 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
                         graph,
                         assemblyKey.trim().ifEmpty { graph.keys.assemblyAiKey().orEmpty() },
                         anthropicKey.trim().ifEmpty { graph.keys.llmKey().orEmpty() },
+                        baseUrl,
                         model,
                         fallbacks,
                     )
@@ -504,9 +505,9 @@ private fun KeyEditor(value: String, onValue: (String) -> Unit, stored: Boolean,
 /**
  * Mirrors Windows' "Test keys": a streaming token proves the AssemblyAI key, and a tiny message to every model of the
  * chain proves the Anthropic key and each model together, so a fallback that would fail (retired, not allowed for the
- * key) is found now rather than mid-dictation. The saved cleanup endpoint is used.
+ * key) is found now rather than mid-dictation. The endpoint as typed is used, saved or not.
  */
-private suspend fun testKeys(graph: com.thomaswcode.dictationapp.AppGraph, assemblyKey: String, anthropicKey: String, model: String, fallbacks: String): String {
+private suspend fun testKeys(graph: com.thomaswcode.dictationapp.AppGraph, assemblyKey: String, anthropicKey: String, baseUrl: String, model: String, fallbacks: String): String {
     if (assemblyKey.isEmpty() && anthropicKey.isEmpty()) return "Enter at least one key first."
     val parts = mutableListOf<String>()
     try {
@@ -524,7 +525,7 @@ private suspend fun testKeys(graph: com.thomaswcode.dictationapp.AppGraph, assem
             val chain = (listOf(primary) + fallbacks.split(',').map { it.trim() }.filter { it.isNotEmpty() }).distinctBy { it.lowercase() }
             val results = mutableListOf<String>()
             for (m in chain) {
-                val probe = graph.llm.probe(anthropicKey, m)
+                val probe = graph.llm.probe(anthropicKey, m, baseUrl)
                 results += if (probe.code == 200) "$m OK" else "$m: ${probe.text}"
                 if (probe.code == 401) break // the key itself is rejected: every other model would say the same
             }

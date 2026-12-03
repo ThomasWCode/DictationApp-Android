@@ -41,12 +41,13 @@ object OutputValidator {
             return ValidationResult(false, text, "empty")
         }
 
-        // Curly apostrophes count as straight ones ("I’m sorry" got through once), and an opening the speaker said
-        // themselves ("Sorry I'm late") is theirs, not the model's.
-        val lower = normalise(text)
-        val spoken = " " + words(rawInput).joinToString(" ") + " "
+        // Curly apostrophes count as straight ones ("I’m sorry" got through once), and an opening the speaker began
+        // with themselves ("Sorry I'm late", "I can't make it" written out as "I cannot") is theirs, not the model's.
+        val output = words(text)
+        val spoken = words(rawInput)
         for (prefix in bannedPrefixes) {
-            if (lower.startsWith(prefix) && !spoken.contains(" " + words(prefix).joinToString(" ") + " ")) {
+            val phrase = words(prefix)
+            if (startsWith(output, phrase) && !speakerOpensWith(spoken, phrase)) {
                 return ValidationResult(false, text, "banned-prefix:$prefix")
             }
         }
@@ -80,9 +81,36 @@ object OutputValidator {
         return out.count { it in spoken }.toDouble() / out.size
     }
 
+    /** Words that may come before what the speaker meant to start with ("um, sorry I'm late"). */
+    private val openingFillers = setOf("um", "umm", "uh", "er", "erm", "ah", "oh", "so", "well", "like", "okay", "ok")
+
+    /** True when the transcript, past its opening fillers (or with them), starts with [phrase]. */
+    private fun speakerOpensWith(spoken: List<String>, phrase: List<String>): Boolean =
+        startsWith(spoken, phrase) || startsWith(spoken.dropWhile { it in openingFillers }, phrase)
+
+    private fun startsWith(words: List<String>, phrase: List<String>): Boolean =
+        phrase.isNotEmpty() && words.size >= phrase.size && words.subList(0, phrase.size) == phrase
+
     private fun normalise(s: String): String = s.lowercase(Locale.ROOT).replace('’', '\'').replace('‘', '\'')
 
-    private fun words(s: String): List<String> = word.findAll(normalise(s).replace("'", "")).map { it.value }.toList()
+    /** Contractions written out, so "can't" and "cannot" (Formal tone's rewrite) are the same words. */
+    private val contractions = listOf(
+        Regex("""\bcan'?t\b|\bcannot\b""") to "can not",
+        Regex("""\bwon'?t\b""") to "will not",
+        Regex("""\bshan'?t\b""") to "shall not",
+        Regex("""\b(\w+)n't\b""") to "$1 not",
+        Regex("""\bi'?m\b""") to "i am",
+        Regex("""\b(\w+)'re\b""") to "$1 are",
+        Regex("""\b(\w+)'ve\b""") to "$1 have",
+        Regex("""\b(\w+)'ll\b""") to "$1 will",
+        Regex("""\b(\w+)'d\b""") to "$1 would",
+    )
+
+    private fun words(s: String): List<String> {
+        var text = normalise(s)
+        for ((pattern, replacement) in contractions) text = pattern.replace(text, replacement)
+        return word.findAll(text.replace("'", "")).map { it.value }.toList()
+    }
 
     /** Removes code fences, surrounding quotes and Windows line endings. */
     fun strip(output: String): String {

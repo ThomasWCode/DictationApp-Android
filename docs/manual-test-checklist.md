@@ -6,7 +6,7 @@ right app, tone and status.
 
 ## Setup
 
-- [ ] Fresh install: Home lists AssemblyAI key, Microphone, Bubble, Groq key, Keep running.
+- [ ] Fresh install: Home lists AssemblyAI key, Microphone, Bubble, Anthropic key, Keep running.
 - [ ] Keys saved in Settings › API & models; "Test keys" reports both OK.
 - [ ] Accessibility service switched on (sideloaded APK: App info › ⋮ › Allow restricted settings first).
 - [ ] Home says "Ready" and the "Try it" field shows the bubble when tapped.
@@ -37,7 +37,8 @@ right app, tone and status.
       bars swing through most of their height each time; stay silent and they settle at the bottom.
 - [ ] Tapping the bubble while it is breathing blue shakes it and does nothing else.
 - [ ] Speak "new line", "period", "scratch that", "number one … number two …": applied correctly.
-- [ ] With no Groq key: raw text inserted, amber ring (cleanup skipped).
+- [ ] With no Anthropic key: raw text inserted, amber ring (cleanup skipped).
+- [ ] Dictate a prompt for an AI into the Claude app ("give me a list of ways to revise for an exam"): your words go in, cleaned, never a reply or a refusal.
 - [ ] Nothing said: bubble shakes, no record.
 - [ ] Dictating for over the limit (set 1 minute): stops with a toast and inserts.
 - [ ] Switch to another app mid-dictation (hands-free), focus a field there, ✓: text goes into the new field.

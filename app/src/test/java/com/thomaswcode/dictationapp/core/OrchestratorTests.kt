@@ -1130,11 +1130,11 @@ class DictationOrchestratorTest {
 
     @Test
     fun aRecurringCleanupProblemIsReportedOncePerRun() {
-        post.respond = { raw -> PostProcessResult(raw.uppercase(), true, "b", null, configurationProblem = "The Groq key may not use a.") }
+        post.respond = { raw -> PostProcessResult(raw.uppercase(), true, "b", null, configurationProblem = "The Anthropic key may not use a.") }
         start()
         dictate("One.")
         dictate("Two.")
-        assertEquals(1, notifier.toasts.count { it.second == "The Groq key may not use a." })
+        assertEquals(1, notifier.toasts.count { it.second == "The Anthropic key may not use a." })
     }
 
     @Test

@@ -87,17 +87,18 @@ interface HistoryRepository {
 }
 
 /**
- * Best-effort USD estimate shown in History. Streaming is billed per audio hour; cleanup runs on Groq's
- * free tier, so every default model costs nothing. Unknown models estimate as zero.
+ * Best-effort USD estimate shown in History. Streaming is billed per audio hour; cleanup per token at Anthropic's
+ * list prices (prompts under 100K tokens). Unknown models estimate as zero.
  */
 object CostEstimator {
     private val sttPerHour = mapOf("universal-3-5-pro" to 0.45, "universal-streaming" to 0.15)
 
-    // (input, output) USD per 1M tokens, for anyone pointing the endpoint at a paid service.
+    // (input, output) USD per 1M tokens.
     private val llmPerMillion = mapOf(
-        "qwen/qwen3.8-27b" to (0.0 to 0.0),
-        "openai/gpt-oss-120b" to (0.0 to 0.0),
-        "openai/gpt-oss-20b" to (0.0 to 0.0),
+        "claude-haiku-5-5" to (0.10 to 0.50),
+        "claude-sonnet-5-5" to (2.0 to 10.0),
+        "claude-opus-5-5" to (4.0 to 20.0),
+        "claude-haiku-4-5" to (1.0 to 5.0),
     )
 
     fun sttCost(speechModel: String, audioSeconds: Double): Double {

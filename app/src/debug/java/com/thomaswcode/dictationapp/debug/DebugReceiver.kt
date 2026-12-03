@@ -7,18 +7,31 @@ import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.thomaswcode.dictationapp.DictationApp
+import com.thomaswcode.dictationapp.core.cleanup.CleanupLevel
+import com.thomaswcode.dictationapp.core.cleanup.PostProcessRequest
+import com.thomaswcode.dictationapp.core.cleanup.Tone
 import com.thomaswcode.dictationapp.platform.access.FieldInspector
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Debug-build test hooks, driven from a computer with adb (see README):
  *
- * - SET_KEYS  --es assemblyai KEY --es groq KEY      store API keys without typing them on the phone
+ * - SET_KEYS  --ez file true                        store API keys without typing them on the phone: reads
+ *                                                     files/keys.json ({"assemblyai": KEY, "anthropic": KEY}, either
+ *                                                     may be missing), encrypts them into the settings and deletes the
+ *                                                     file, so a key is never on a command line
  * - SIMULATE  --es path WAV [--ei delay SECONDS]      full dictation with a WAV in place of the microphone,
  *                                                     inserted into whatever field has focus
  * - STREAM_TEST --es path WAV                         stream a WAV and log every turn and the final text
+ * - CLEANUP_TEST --es text TEXT [--es level Medium]  run one real cleanup call and log its model, outcome and time
+ *                                                     (the cleaned text to logcat only)
  * - DUMP_FOCUS [--es clickId VIEW_ID] [--ez clear true] [--es click TEXT] [--ez text true] [--eia probe 1,21]
  *                                                     log the focused field's properties to logcat (its text
  *                                                     only with text=true); click first focuses the node
@@ -37,15 +50,21 @@ class DebugReceiver : BroadcastReceiver() {
         val log = graph.logger
         when (intent.action) {
             ACTION_SET_KEYS -> {
-                val assembly = intent.getStringExtra("assemblyai")?.trim()
-                val groq = intent.getStringExtra("groq")?.trim()
+                val keys = File(context.filesDir, "keys.json")
+                val parsed = if (intent.getBooleanExtra("file", false) && keys.exists()) {
+                    runCatching { Json.parseToJsonElement(keys.readText()).jsonObject }.getOrNull().also { keys.delete() }
+                } else {
+                    null
+                }
+                val assembly = parsed?.get("assemblyai")?.jsonPrimitive?.contentOrNull?.trim()
+                val anthropic = parsed?.get("anthropic")?.jsonPrimitive?.contentOrNull?.trim()
                 graph.settings.update { s ->
                     s.copy(
                         apiKeyProtected = if (assembly.isNullOrEmpty()) s.apiKeyProtected else graph.secrets.protect(assembly),
-                        groqApiKeyProtected = if (groq.isNullOrEmpty()) s.groqApiKeyProtected else graph.secrets.protect(groq),
+                        anthropicApiKeyProtected = if (anthropic.isNullOrEmpty()) s.anthropicApiKeyProtected else graph.secrets.protect(anthropic),
                     )
                 }
-                log.info("Debug: keys updated (assemblyai=${!assembly.isNullOrEmpty()}, groq=${!groq.isNullOrEmpty()})")
+                log.info("Debug: keys updated (assemblyai=${!assembly.isNullOrEmpty()}, anthropic=${!anthropic.isNullOrEmpty()})")
             }
             ACTION_SIMULATE -> {
                 val path = intent.getStringExtra("path") ?: return log.warn("Debug SIMULATE needs --es path")
@@ -74,6 +93,23 @@ class DebugReceiver : BroadcastReceiver() {
                         Log.i(TAG, "Debug stream test text: ${result.text}")
                     } catch (e: Exception) {
                         log.error("Debug stream test failed", e)
+                    } finally {
+                        pending.finish()
+                    }
+                }
+            }
+            ACTION_CLEANUP_TEST -> {
+                val text = intent.getStringExtra("text") ?: return log.warn("Debug CLEANUP_TEST needs --es text")
+                val level = runCatching { CleanupLevel.valueOf(intent.getStringExtra("level") ?: "Medium") }.getOrDefault(CleanupLevel.Medium)
+                val pending = goAsync()
+                graph.scope.launch {
+                    try {
+                        val started = System.nanoTime()
+                        val result = graph.llm.process(text, PostProcessRequest(level, Tone.Neutral, emptyList(), "Claude", null, null))
+                        log.info("Debug cleanup test: applied=${result.applied} model=${result.model} reason=${result.failureReason} in ${(System.nanoTime() - started) / 1_000_000} ms, ${result.text.length} chars")
+                        Log.i(TAG, "Debug cleanup test text: ${result.text}")
+                    } catch (e: Exception) {
+                        log.error("Debug cleanup test failed", e)
                     } finally {
                         pending.finish()
                     }
@@ -220,6 +256,7 @@ class DebugReceiver : BroadcastReceiver() {
         const val ACTION_SET_KEYS = "com.thomaswcode.dictationapp.debug.SET_KEYS"
         const val ACTION_SIMULATE = "com.thomaswcode.dictationapp.debug.SIMULATE"
         const val ACTION_STREAM_TEST = "com.thomaswcode.dictationapp.debug.STREAM_TEST"
+        const val ACTION_CLEANUP_TEST = "com.thomaswcode.dictationapp.debug.CLEANUP_TEST"
         const val ACTION_DUMP_FOCUS = "com.thomaswcode.dictationapp.debug.DUMP_FOCUS"
         const val ACTION_DUMP_WINDOWS = "com.thomaswcode.dictationapp.debug.DUMP_WINDOWS"
     }

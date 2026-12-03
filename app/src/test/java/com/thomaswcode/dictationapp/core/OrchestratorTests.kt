@@ -1274,6 +1274,26 @@ class DictationOrchestratorTest {
     }
 
     @Test
+    fun aClosingTurnThatEndsBeforeTheSpeechDoesWaitForTheSummary() {
+        start()
+        orchestrator.press()
+        val t = transcriber
+        t.summaryGate = CompletableDeferred()
+        t.completeConnect()
+        waitForState(DictationState.Recording)
+        repeat(20) { capture.emit((it + 1).toByte()) } // 2 s of speech
+        // A turn from an earlier pause closes at 0.1 s: the last words are still on their way.
+        t.raiseTurn(0, "Early words.", endOfTurn = true, formatted = true, endMs = 100.0)
+        orchestrator.release()
+        Thread.sleep(400)
+        assertTrue("inserted before the summary", inserter.inserted.isEmpty())
+        t.raiseTurn(1, "And the rest.", endOfTurn = true, formatted = true, endMs = 2_000.0)
+        t.summaryGate!!.complete(Unit)
+        waitForIdleSession()
+        assertEquals("Early words. And the rest.", history.records.single().rawTranscript)
+    }
+
+    @Test
     fun theCleanupStartsOnceTheClosingTurnIsInBeforeTheSummary() {
         start()
         orchestrator.press()

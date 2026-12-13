@@ -28,6 +28,7 @@ import com.thomaswcode.dictationapp.core.insertion.Notifier
 import com.thomaswcode.dictationapp.core.insertion.TextInserter
 import com.thomaswcode.dictationapp.core.insertion.ToastKind
 import com.thomaswcode.dictationapp.core.rules.AppRule
+import com.thomaswcode.dictationapp.core.session.CallerRequest
 import com.thomaswcode.dictationapp.core.session.DictationOrchestrator
 import com.thomaswcode.dictationapp.core.session.DictationState
 import com.thomaswcode.dictationapp.core.session.DictationStateMachine
@@ -392,6 +393,7 @@ class DictationOrchestratorTest {
     private val hub = StatusHub()
     private var micGranted = true
     private val flashes = AtomicInteger()
+    private val lookups = AtomicInteger()
     private lateinit var orchestrator: DictationOrchestrator
 
     /** The session creates these asynchronously after press(); wait for them rather than racing. */
@@ -420,6 +422,7 @@ class DictationOrchestratorTest {
             sinks = AudioSinkFactory { path -> FakeSink(path, sinkProbe).also { sinks += it } },
             transcribers = StreamingTranscriberFactory { transcriberFactory().also { transcribers += it } },
             foreground = ForegroundContextProvider {
+                lookups.incrementAndGet()
                 lookupGate?.await()
                 context
             },
@@ -1408,5 +1411,146 @@ class DictationOrchestratorTest {
         // Paced at real time: AssemblyAI cannot keep up with a faster stream.
         assertEquals(DictationOrchestrator.RETRY_REPLAY_SPEED, replaySpeed!!, 0.0)
         assertEquals(1.0, DictationOrchestrator.RETRY_REPLAY_SPEED, 0.0)
+    }
+
+    private val callerContext = ForegroundContext(-1, "com.example.caller", "Caller", "", null, true, false, "caller")
+
+    /**
+     * Starts a dictation for a caller and records [text] through it, up to the moment before it is finished. The caller
+     * takes the text when given it, as the activity does, unless [take] is false.
+     */
+    private fun dictateForCaller(text: String, take: Boolean = true): CallerRequest {
+        val caller = CallerRequest(callerContext)
+        if (take) scope.launch { if (caller.text.await() != null) caller.took() }
+        val before = transcribers.size
+        orchestrator.dictateFor(caller)
+        waitForArmed()
+        capture.emit(1)
+        waitFor("this dictation's transcriber") { transcribers.size > before }
+        transcriber.completeConnect()
+        waitForState(DictationState.Recording)
+        capture.emit(2)
+        transcriber.raiseTurn(0, text, endOfTurn = true, formatted = true)
+        return caller
+    }
+
+    @Test
+    fun aCallersDictationHandsItsTextBackInsteadOfInsertingIt() {
+        settings.update { it.copy(appRules = listOf(AppRule(packageGlob = "com.example.caller", tone = Tone.Formal, level = CleanupLevel.Medium))) }
+        start()
+        val caller = dictateForCaller(" Hello there.")
+        // Hands-free from the start, and shown on the caller's screen rather than the bubble.
+        assertTrue(hub.current.handsFree)
+        assertTrue(hub.current.forCaller)
+        orchestrator.release()
+        waitForIdleSession()
+
+        assertEquals("HELLO THERE.", runBlocking { caller.text.await() })
+        assertTrue(inserter.inserted.isEmpty())
+        assertTrue(clipboard.texts.isEmpty())
+        assertEquals(0, lookups.get())
+        val record = history.records.single()
+        assertEquals(RecordStatus.Inserted, record.status)
+        assertEquals("com.example.caller", record.packageName)
+        assertEquals("HELLO THERE.", record.insertedText)
+        // The caller's app rule applies, as a field's app's would.
+        assertEquals(Tone.Formal, post.requests.single().tone)
+        assertEquals(CleanupLevel.Medium, post.requests.single().level)
+        assertFalse(hub.current.forCaller)
+    }
+
+    @Test
+    fun aCallersDictationEndsWithNothingWhenDiscardedOrNothingIsHeard() {
+        start()
+        val discarded = dictateForCaller("Never mind.")
+        orchestrator.cancel()
+        waitForIdleSession()
+        assertNull(runBlocking { discarded.text.await() })
+
+        val silent = dictateForCaller("")
+        orchestrator.release()
+        waitForIdleSession()
+        assertNull(runBlocking { silent.text.await() })
+        assertTrue(inserter.inserted.isEmpty())
+    }
+
+    @Test
+    fun aCallerIsRefusedWhileAnotherDictationRuns() {
+        start()
+        orchestrator.press()
+        waitForArmed()
+        val caller = CallerRequest(callerContext)
+        orchestrator.dictateFor(caller)
+        assertNull(runBlocking { withTimeout(2_000) { caller.text.await() } })
+        assertTrue(notifier.toasts.any { it.first == "Dictation busy" })
+        // The bubble's dictation goes on.
+        assertEquals(DictationState.Arming, orchestrator.state)
+    }
+
+    @Test
+    fun aCallersTextGoesOntoTheClipboardWhenTheCallerHasStoppedWaiting() {
+        val gate = CompletableDeferred<Unit>()
+        post.gate = gate
+        start()
+        val caller = dictateForCaller("Keep this.")
+        orchestrator.release()
+        waitForState(DictationState.PostProcessing)
+        caller.abandon()
+        gate.complete(Unit)
+        waitForIdleSession()
+
+        assertEquals(listOf("KEEP THIS."), clipboard.texts.toList())
+        assertEquals(RecordStatus.CopiedOnly, history.records.single().status)
+        assertTrue(notifier.toasts.any { it.first == "Copied to clipboard" })
+    }
+
+    @Test
+    fun theAccessibilityServiceGoingAwayDoesNotStopACallersDictation() {
+        start()
+        val caller = dictateForCaller("Still here.")
+        orchestrator.interrupt()
+        orchestrator.release()
+        waitForIdleSession()
+        assertEquals("STILL HERE.", runBlocking { caller.text.await() })
+    }
+
+    @Test
+    fun aCallersTextNotTakenBeforeItStopsWaitingGoesOntoTheClipboard() {
+        start()
+        val caller = dictateForCaller("Keep this too.", take = false)
+        orchestrator.release()
+        // The text is given, but the caller's screen closes before it takes it.
+        assertEquals("KEEP THIS TOO.", runBlocking { withTimeout(5_000) { caller.text.await() } })
+        caller.abandon()
+        waitForIdleSession()
+
+        assertEquals(listOf("KEEP THIS TOO."), clipboard.texts.toList())
+        assertEquals(RecordStatus.CopiedOnly, history.records.single().status)
+    }
+
+    @Test
+    fun finishingForACallerReachesADictationNotYetStarted() {
+        transcriberFactory = { FakeTranscriber(autoConnect = true) }
+        start()
+        val caller = CallerRequest(callerContext)
+        orchestrator.dictateFor(caller)
+        // Sent before the session has published anything: it still ends it, rather than leaving it to the cap.
+        orchestrator.finishFor(caller, discard = false)
+        assertNull(runBlocking { withTimeout(5_000) { caller.text.await() } })
+        waitForIdleSession()
+    }
+
+    @Test
+    fun finishingForARefusedCallerLeavesTheBubblesDictationAlone() {
+        start()
+        orchestrator.press()
+        waitForArmed()
+        val caller = CallerRequest(callerContext)
+        orchestrator.dictateFor(caller)
+        orchestrator.finishFor(caller, discard = false)
+        orchestrator.finishFor(caller, discard = true)
+        assertNull(runBlocking { withTimeout(2_000) { caller.text.await() } })
+        Thread.sleep(100)
+        assertEquals(DictationState.Arming, orchestrator.state)
     }
 }

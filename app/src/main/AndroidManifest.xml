@@ -41,6 +41,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Dictation for another app (Decrastination's chat mic), its words handed back to it. Exported for that app;
+             DictateActivity refuses any other caller. Never recreated for a rotation or the keyboard: it holds the
+             dictation it shows. -->
+        <activity
+            android:name=".ui.DictateActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
+            android:theme="@style/Theme.DictationApp.Dictate">
+            <intent-filter>
+                <action android:name="com.thomaswcode.dictationapp.action.DICTATE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

@@ -17,6 +17,8 @@ it (or hold it) and speak: your words are transcribed by AssemblyAI, cleaned up 
   as key terms; Claude Haiku 5.5 cleanup (None/Light/Medium/High) and tone (Neutral/Formal/Casual) with the same prompt, fallback
   chain and output validation; optional app rules per app package or website (none by default: every app follows your defaults until you
   add it, e.g. Gmail formal or WhatsApp casual).
+- **For Decrastination's chat**: its mic asks DictationApp for the words, shown on DictationApp's own pill over the
+  chat and handed back to it (see [features](docs/features.md#dictation-for-another-app)).
 - **History**: searchable, with audio playback, Copy, Insert, Retry (failed dictations), Undo AI edit, Delete,
   retention settings and a cost estimate. **Correct last dictation** turns your fixes into dictionary terms.
 

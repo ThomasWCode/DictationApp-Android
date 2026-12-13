@@ -115,6 +115,8 @@ data class DictationStatus(
     val handsFree: Boolean = false,
     /** The connection to the transcriber is down and reconnecting while the recording goes on (the bubble turns amber). */
     val streamOffline: Boolean = false,
+    /** The dictation was asked for by another app, which shows it on its own screen: the bubble stays hidden. */
+    val forCaller: Boolean = false,
 ) {
     val isActive: Boolean get() = state != DictationState.Idle
 }

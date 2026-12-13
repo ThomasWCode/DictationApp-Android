@@ -47,6 +47,16 @@ turn → Terminate, capped at 2.5 s).
 | Focus moved to another field during the dictation | The text goes into the new field; the tone chosen at the start is kept. |
 | Spacing | The character before the cursor is read, so a space is added when needed and a sentence start is capitalised; a space is also added after the text when it would run into the next word. Where the field's text cannot be read, the last insertion into that field is remembered instead (the Windows method). |
 
+## Dictation for another app
+
+Decrastination's chat mic asks DictationApp for the words instead of Android's speech screen. DictationApp shows its
+own pill at the bottom of the screen, over the dimmed chat: the words as they are heard, ✕, the level bars, →| and ✓.
+It starts hands-free, runs the same transcription, cleanup (that app's rule, or the defaults) and History as the
+bubble, and hands the text back to the chat, which puts it after its draft. Back is ✕ while it records. Leaving the
+screen while it records finishes the dictation, as ✓ would. If the chat has closed by the time the text is ready,
+the text goes onto the clipboard with a toast. It works with the bubble's service off. Only Decrastination may ask;
+a dictation already running refuses it with a toast.
+
 ## Cleanup, tone, app rules, dictionary
 
 Identical to Windows (see the Windows `docs/features.md`): Anthropic's Messages API through the official Java SDK

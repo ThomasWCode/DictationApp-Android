@@ -208,16 +208,25 @@ class DictationOrchestrator(
      */
     fun simulateDictationFromWav(wavPath: String) = events.trySend(ControlEvent.Press(wavPath))
 
+    /**
+     * Starts a dictation for another app ([CallerRequest]): hands-free from the start, finished with [release],
+     * [releaseShortened] or [cancel] like the bubble's, its text handed back to the caller instead of typed into a field.
+     * Refused, with [CallerRequest.text] null, while another dictation or a Retry runs.
+     */
+    fun dictateFor(caller: CallerRequest) = events.trySend(ControlEvent.Press(null, caller))
+
     private fun dispatch(ev: ControlEvent) {
         when (ev) {
             is ControlEvent.Press -> synchronized(ownerLock) {
                 if (retrying) {
                     hub.flash() // a Retry is streaming (see retrying)
+                    ev.caller?.let(::refuse)
                 } else if (machine.isIdle && session == null) {
                     machine.fire(DictationTrigger.Press)
                     // A test recording gets a meter of its own: it is far louder than a voice, and teaching the
                     // microphone's meter its level would leave the bars barely moving in the next dictation.
-                    val s = DictationSession(clock(), ev.wavPath, if (ev.wavPath == null) microphoneLevels else LevelMeter())
+                    val s = DictationSession(clock(), ev.wavPath, if (ev.wavPath == null) microphoneLevels else LevelMeter(), ev.caller)
+                    s.handsFree = ev.caller != null
                     val previous = sessionJob
                     session = s
                     sessionJob = scope.launch {
@@ -231,6 +240,7 @@ class DictationOrchestrator(
                     }
                 } else {
                     machine.fire(DictationTrigger.Press) // ignored + flash
+                    ev.caller?.let(::refuse)
                 }
             }
             ControlEvent.Release -> session?.release()
@@ -243,8 +253,15 @@ class DictationOrchestrator(
                 hub.update { it.copy(handsFree = true) }
             }
             is ControlEvent.Cancel -> session?.cancel(ev.silent)
-            ControlEvent.Interrupt -> session?.interrupt()
+            // A caller's dictation does not need the accessibility service: it records on while the service is away.
+            ControlEvent.Interrupt -> session?.takeIf { it.caller == null }?.interrupt()
         }
+    }
+
+    /** Another dictation or a Retry is running: the caller is told there is nothing for it. */
+    private fun refuse(caller: CallerRequest) {
+        notifier.toast("Dictation busy", "Finish the current dictation first.", ToastKind.Warning)
+        caller.text.complete(null)
     }
 
     private suspend fun runSession(s: DictationSession) {
@@ -292,7 +309,8 @@ class DictationOrchestrator(
             // Bounded too: an app that never answers (hung) must not hold the session, and its microphone, before the
             // duration cap is even running; the insertion looks at the field again anyway.
             val deadline = jobs.async { delay(lookupTimeoutMs) }
-            val lookup = jobs.async { safeCapture() }
+            // A caller's dictation has no field to look up: the caller stands for it.
+            val lookup = jobs.async { s.caller?.context ?: safeCapture() }
             val endedDuringLookup = select<Boolean> {
                 lookup.onAwait { false }
                 deadline.onAwait { false }
@@ -442,7 +460,7 @@ class DictationOrchestrator(
             // 7. Inserting. Re-check the focused field; if focus moved to another field, insert there but keep
             // the tone chosen at the start. If focus went nowhere, the original field is tried.
             publishSession(s, DictationState.Inserting, "Inserting")
-            val current = captureWithin(jobs)
+            val current = if (s.caller != null) s.context else captureWithin(jobs)
             val target = if (current.isEditable) current else s.context
             // Tone and cleanup stay as chosen at the start, but how the text goes in depends on where it lands:
             // finishing in Gmail after starting in a plain editor must use Gmail's rule (e.g. Paste). An address that
@@ -454,7 +472,7 @@ class DictationOrchestrator(
                 s.rule.insertMethod
             }
 
-            val insertion = deliver(result.text, target, insertMethod)
+            val insertion = s.caller?.let { handBack(it, result.text) } ?: deliver(result.text, target, insertMethod)
             s.mark("insert")
             record.insertedText = insertion.insertedText ?: result.text
             var endBadge = badge
@@ -717,6 +735,21 @@ class DictationOrchestrator(
         insertion
     }
 
+    /**
+     * A caller's dictation ends here: its text goes back to the app that asked, without a joining space (the caller places
+     * it), or onto the clipboard, with a toast, if that app has stopped waiting.
+     */
+    private suspend fun handBack(caller: CallerRequest, text: String): InsertionResult = withContext(NonCancellable) {
+        val words = text.trim()
+        if (caller.text.complete(words)) return@withContext InsertionResult(InsertionOutcome.Inserted, insertedText = words)
+        val copied = clipboardGate.withLock { copy(words, "The app that asked for it has closed") }
+        when (copied.outcome) {
+            InsertionOutcome.CopiedOnly -> notifier.toast("Copied to clipboard", "The app that asked for it has closed.", ToastKind.Info)
+            else -> notifier.toast("Could not insert", (copied.reason ?: "Unknown error") + ". Use Copy in History.", ToastKind.Warning)
+        }
+        copied
+    }
+
     /** Puts [text] on the clipboard without a joining space: it will be pasted by hand somewhere else. */
     private suspend fun copy(text: String, reason: String?): InsertionResult {
         val copied = text.trimStart()
@@ -733,11 +766,14 @@ class DictationOrchestrator(
 
     /** Hands the orchestrator back to Idle, but only if [s] still owns it (a new press may already have started). */
     private fun finish(s: DictationSession, trigger: DictationTrigger, badge: String?) = synchronized(ownerLock) {
-        if (session !== s) return
-        if (!machine.isIdle) machine.fire(trigger)
-        if (!machine.isIdle) machine.fire(DictationTrigger.Failed)
-        session = null
-        publishIdle(badge)
+        if (session === s) {
+            if (!machine.isIdle) machine.fire(trigger)
+            if (!machine.isIdle) machine.fire(DictationTrigger.Failed)
+            session = null
+            publishIdle(badge)
+        }
+        // A caller still waiting has had all it will get (a text handed back has already completed it).
+        s.caller?.text?.complete(null)
     }
 
     private fun discard(s: DictationSession, capture: AudioCapture?, sink: AudioSink?, transcriber: StreamingTranscriber?, badge: String?) {
@@ -901,6 +937,7 @@ class DictationOrchestrator(
                 appName = s.context.appName,
                 handsFree = s.handsFree,
                 streamOffline = s.offline,
+                forCaller = s.caller != null,
             ),
         )
     }
@@ -1117,7 +1154,7 @@ class DictationOrchestrator(
     }
 
     private sealed interface ControlEvent {
-        data class Press(val wavPath: String?) : ControlEvent
+        data class Press(val wavPath: String?, val caller: CallerRequest? = null) : ControlEvent
 
         data object Release : ControlEvent
 
@@ -1131,7 +1168,7 @@ class DictationOrchestrator(
     }
 
     /** Mutable per-dictation state shared between the control loop and the session job. */
-    private class DictationSession(val startedAt: Long, val simulatedWavPath: String?, private val levels: LevelMeter) {
+    private class DictationSession(val startedAt: Long, val simulatedWavPath: String?, private val levels: LevelMeter, val caller: CallerRequest? = null) {
         val released = CompletableDeferred<Unit>()
 
         /** Completes with true for a silent cancel (no badge). */

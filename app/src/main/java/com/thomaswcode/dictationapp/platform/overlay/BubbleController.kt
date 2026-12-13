@@ -231,7 +231,7 @@ class BubbleController(
     }
 
     private fun shouldShow(): Boolean {
-        if (status.isActive) return true
+        if (status.isActive) return !status.forCaller
         if (snoozedUntil.value > System.currentTimeMillis()) return false
         return anchor.eligible
     }

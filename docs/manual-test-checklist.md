@@ -53,6 +53,13 @@ right app, tone and status.
 - [ ] Start a Retry, then delete that dictation (or Delete all history): no "Retry complete" toast, nothing copied.
 - [ ] Revoke the microphone permission: tapping the bubble opens the app and asks for it.
 
+## Dictation for another app
+
+- [ ] Decrastination's chat mic opens the pill over the dimmed chat, already listening; the words show as heard.
+- [ ] ✓ puts the cleaned text after the chat's draft, not sent; →| puts it shortened; ✕ and Back put nothing.
+- [ ] The bubble stays hidden throughout; History has the dictation under Decrastination.
+- [ ] Home while it records: the dictation finishes and the text is in the chat on return.
+
 ## Apps
 
 | Target | Expect |

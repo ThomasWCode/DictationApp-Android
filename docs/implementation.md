@@ -114,6 +114,20 @@ Each Windows class became a Kotlin file with the same responsibilities and const
   snap animation, snooze drop target), visibility, idle shrink, opacity and haptics, and persists the side and
   height after a drag.
 
+## Dictation for another app
+
+- `ui/DictateActivity` (exported, action `com.thomaswcode.dictationapp.action.DICTATE`, translucent, never recreated
+  for a configuration change) checks `callingPackage` against `CALLERS` and refuses anyone else, asks for the
+  microphone if needed, then starts the session with `DictationOrchestrator.dictateFor(CallerRequest)`.
+- `CallerRequest` carries a `ForegroundContext` made from the caller's package and label, so the field lookup is
+  skipped and the caller's app rule applies. The session is hands-free from the start, and its status has
+  `forCaller`, which keeps the bubble hidden. At the insertion step `handBack` completes `CallerRequest.text` with the
+  cleaned text instead of calling the `TextInserter`; if the caller has abandoned it, the text is copied instead.
+  `finish` completes it with null on every other ending. The accessibility service going away does not interrupt it.
+- The activity returns the text as `RecognizerIntent.EXTRA_RESULTS`, the same result Android's speech screen gives.
+  `onStop` releases a dictation still recording (Android silences a background microphone); `onDestroy` discards one
+  still recording and abandons the request.
+
 ## Microphone
 
 `AudioRecord` with `VOICE_RECOGNITION` at 16 kHz mono PCM16, which is AssemblyAI's format, so there is no

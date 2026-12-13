@@ -16,8 +16,20 @@ class CallerRequest(val context: ForegroundContext) {
      */
     val text = CompletableDeferred<String?>()
 
+    /**
+     * Whether the caller took the text ([took]) or stopped waiting first ([abandon]). A text is counted as handed back
+     * only once taken: completing [text] only schedules the caller's work, which its screen closing can still stop.
+     */
+    val taken = CompletableDeferred<Boolean>()
+
+    /** The caller has the text (its result is set). */
+    fun took() {
+        taken.complete(true)
+    }
+
     /** The caller has stopped waiting (its screen closed). */
     fun abandon() {
         text.complete(null)
+        taken.complete(false)
     }
 }

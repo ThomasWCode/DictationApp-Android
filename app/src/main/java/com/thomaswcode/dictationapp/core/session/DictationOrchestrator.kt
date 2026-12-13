@@ -215,6 +215,12 @@ class DictationOrchestrator(
      */
     fun dictateFor(caller: CallerRequest) = events.trySend(ControlEvent.Press(null, caller))
 
+    /**
+     * Finishes [caller]'s dictation ([discard] false, as ✓) or discards it, and no other: it goes through the same queue
+     * as [dictateFor], so it also reaches a dictation not yet started, and leaves alone one of the bubble's that refused it.
+     */
+    fun finishFor(caller: CallerRequest, discard: Boolean) = events.trySend(ControlEvent.CallerDone(caller, discard))
+
     private fun dispatch(ev: ControlEvent) {
         when (ev) {
             is ControlEvent.Press -> synchronized(ownerLock) {
@@ -253,6 +259,7 @@ class DictationOrchestrator(
                 hub.update { it.copy(handsFree = true) }
             }
             is ControlEvent.Cancel -> session?.cancel(ev.silent)
+            is ControlEvent.CallerDone -> session?.takeIf { it.caller === ev.caller }?.let { s -> if (ev.discard) s.cancel(false) else s.release() }
             // A caller's dictation does not need the accessibility service: it records on while the service is away.
             ControlEvent.Interrupt -> session?.takeIf { it.caller == null }?.interrupt()
         }
@@ -741,7 +748,8 @@ class DictationOrchestrator(
      */
     private suspend fun handBack(caller: CallerRequest, text: String): InsertionResult = withContext(NonCancellable) {
         val words = text.trim()
-        if (caller.text.complete(words)) return@withContext InsertionResult(InsertionOutcome.Inserted, insertedText = words)
+        val taken = caller.text.complete(words) && withTimeoutOrNull(CALLER_TAKE_TIMEOUT_MS) { caller.taken.await() } == true
+        if (taken) return@withContext InsertionResult(InsertionOutcome.Inserted, insertedText = words)
         val copied = clipboardGate.withLock { copy(words, "The app that asked for it has closed") }
         when (copied.outcome) {
             InsertionOutcome.CopiedOnly -> notifier.toast("Copied to clipboard", "The app that asked for it has closed.", ToastKind.Info)
@@ -1165,6 +1173,8 @@ class DictationOrchestrator(
         data class Cancel(val silent: Boolean) : ControlEvent
 
         data object Interrupt : ControlEvent
+
+        data class CallerDone(val caller: CallerRequest, val discard: Boolean) : ControlEvent
     }
 
     /** Mutable per-dictation state shared between the control loop and the session job. */
@@ -1368,6 +1378,9 @@ class DictationOrchestrator(
 
         /** A field lookup normally takes tens of milliseconds; one that takes this long is given up. */
         const val LOOKUP_TIMEOUT_MS = 5_000L
+
+        /** How long a caller has to take its text once given it; a caller that does not is treated as gone. */
+        const val CALLER_TAKE_TIMEOUT_MS = 5_000L
         const val HANDSHAKE_CAP_MS = 2_500L
 
         /** How long the Termination summary is still awaited after an insertion that went ahead at the closing turn. */

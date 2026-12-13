@@ -101,6 +101,7 @@ class DictateActivity : ComponentActivity() {
             val text = r.text.await()
             if (!text.isNullOrBlank()) {
                 setResult(RESULT_OK, Intent().putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf(text)))
+                r.took()
             } else if (graph.hub.current.badge == "Nothing heard") {
                 graph.notifier.toast("Nothing heard", "No words were picked up.", ToastKind.Info)
             }
@@ -108,25 +109,20 @@ class DictateActivity : ComponentActivity() {
         }
     }
 
-    /** Leaving the screen while it records finishes the dictation (the words are kept): Android would silence the microphone. */
+    /**
+     * Leaving the screen while it records finishes the dictation (the words are kept): Android would silence the
+     * microphone. Also one not yet started; one already finishing is not changed by it.
+     */
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations && recordingHere()) graph.orchestrator.release()
+        val r = request
+        if (!isChangingConfigurations && r != null && !r.text.isCompleted) graph.orchestrator.finishFor(r, discard = false)
     }
 
+    /** Always after [onStop], which has finished the dictation: a text that arrives now goes onto the clipboard. */
     override fun onDestroy() {
-        if (!isChangingConfigurations) {
-            if (recordingHere()) graph.orchestrator.cancel()
-            request?.abandon()
-        }
+        if (!isChangingConfigurations) request?.abandon()
         super.onDestroy()
-    }
-
-    /** This screen's dictation is still recording (a ✕ or ✓ still applies to it). */
-    private fun recordingHere(): Boolean {
-        val r = request ?: return false
-        val s = graph.hub.current
-        return !r.text.isCompleted && s.forCaller && (s.state == DictationState.Arming || s.state == DictationState.Recording)
     }
 
     companion object {

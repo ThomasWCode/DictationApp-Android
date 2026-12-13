@@ -122,11 +122,13 @@ Each Windows class became a Kotlin file with the same responsibilities and const
 - `CallerRequest` carries a `ForegroundContext` made from the caller's package and label, so the field lookup is
   skipped and the caller's app rule applies. The session is hands-free from the start, and its status has
   `forCaller`, which keeps the bubble hidden. At the insertion step `handBack` completes `CallerRequest.text` with the
-  cleaned text instead of calling the `TextInserter`; if the caller has abandoned it, the text is copied instead.
+  cleaned text instead of calling the `TextInserter`, and counts it inserted only once the caller confirms it took it
+  (`took`, within 5 s). If the caller abandoned the request first, or never confirms, the text is copied instead.
   `finish` completes it with null on every other ending. The accessibility service going away does not interrupt it.
 - The activity returns the text as `RecognizerIntent.EXTRA_RESULTS`, the same result Android's speech screen gives.
-  `onStop` releases a dictation still recording (Android silences a background microphone); `onDestroy` discards one
-  still recording and abandons the request.
+  `onStop` finishes its dictation through `finishFor`, which goes through the orchestrator's queue, so it also
+  reaches a dictation not yet started and never touches another (Android silences a background microphone).
+  `onDestroy`, always after `onStop`, abandons the request.
 
 ## Microphone
 

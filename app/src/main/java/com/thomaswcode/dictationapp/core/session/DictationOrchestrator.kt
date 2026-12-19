@@ -150,13 +150,9 @@ class DictationOrchestrator(
         publishIdle(null)
         scope.launch {
             // Editing the dictionary during a dictation pushes the new list mid-session.
-            settings.flow.map { KeytermsSelector.select(it.dictionary) }.distinctUntilChanged().drop(1).collect { terms ->
+            settings.flow.map { it.dictionary }.distinctUntilChanged().drop(1).collect {
                 val s = session
-                val t = s?.transcriber
-                if (s != null && machine.state == DictationState.Recording && t != null && t.isConnected) {
-                    runCatching { t.updateConfiguration(terms, null) }
-                    logger.info("Pushed ${terms.size} keyterms mid-session")
-                }
+                if (s != null && machine.state == DictationState.Recording) refreshKeyterms(s)
             }
         }
         return scope.launch {
@@ -344,6 +340,7 @@ class DictationOrchestrator(
             }
             deadline.cancel()
             s.mark("lookup")
+            refreshKeyterms(s)
             s.rule = AppRulesResolver.resolve(s.context, settings.appRules, settings.defaultTone, settings.defaultCleanupLevel, settings.insertMethod)
             s.tone = s.rule.tone
             s.level = s.rule.level
@@ -466,7 +463,7 @@ class DictationOrchestrator(
             record.tone = s.tone
             record.level = s.level
             record.shortened = s.rule.concise
-            val keyterms = KeytermsSelector.select(settings.dictionary)
+            val keyterms = cleanupTerms(settings, record, rawText)
             val request = WritingOptions.from(s.rule).request(
                 record, settings, keyterms, s.assembler.pauseMarkedText, record.shortened,
                 confirmed = !s.assembler.hasOpenTurn && s.connections == 1,
@@ -589,6 +586,7 @@ class DictationOrchestrator(
             val budget = s.reconnectBudgetMs(clock())
             if (budget != null && budget <= 0) return StreamEnd.Lost(lastError ?: TimeoutException("No connection"))
             val t = transcribers.create()
+            s.sentTerms = null
             s.transcriber = t
             val fault = CompletableDeferred<Throwable>()
             var segmentStartMs = 0L
@@ -601,7 +599,10 @@ class DictationOrchestrator(
             s.dropStream = { e -> fault.complete(e) }
             val connected = try {
                 if (clock() < simulatedOutageUntil) throw IOException("Simulated outage")
-                withTimeout(budget?.coerceAtMost(connectTimeoutMs) ?: connectTimeoutMs) { t.connect(sessionOptions(settings)) }
+                val options = sessionOptions(settings, termContext(s.context))
+                withTimeout(budget?.coerceAtMost(connectTimeoutMs) ?: connectTimeoutMs) { t.connect(options) }
+                s.sentTerms = options.keyterms
+                refreshKeyterms(s)
                 true
             } catch (e: TimeoutCancellationException) {
                 lastError = TimeoutException("Connection timed out")
@@ -957,7 +958,27 @@ class DictationOrchestrator(
         }
     }
 
-    private fun buildSessionOptions(settings: AppSettings) = sessionOptions(settings)
+    // Ranking never adds words from the window title or transcript to the provider's dictionary.
+    private fun termContext(target: ForegroundContext) =
+        listOfNotNull(target.packageName, target.appLabel, target.urlHost, target.windowTitle).joinToString(" ")
+
+    private fun termContext(record: DictationRecord, text: String) =
+        listOfNotNull(record.packageName, record.appLabel, record.url, record.windowTitle, text).joinToString(" ")
+
+    private fun cleanupTerms(settings: AppSettings, record: DictationRecord, text: String) =
+        KeytermsSelector.select(settings.dictionary, context = termContext(record, text))
+
+    // Lookup and Begin race by design. Recheck the selection when both are ready.
+    private fun refreshKeyterms(s: DictationSession) {
+        val sent = s.sentTerms ?: return
+        val t = s.transcriber?.takeIf { it.isConnected } ?: return
+        val terms = KeytermsSelector.select(settings.current.dictionary, context = termContext(s.context))
+        if (terms != sent) {
+            s.sentTerms = terms
+            runCatching { t.updateConfiguration(terms, null) }
+                .onFailure { logger.warn("Could not update keyterms") }
+        }
+    }
 
     /** The field with focus now, or [ForegroundContext.Unknown] after [lookupTimeoutMs] (an app that does not answer). */
     private suspend fun captureWithin(jobs: CoroutineScope): ForegroundContext {
@@ -1097,7 +1118,7 @@ class DictationOrchestrator(
         if (record.rawTranscript.isBlank()) return null
         val current = settings.current
         val request = WritingOptions.saved(record).request(
-            record, current, KeytermsSelector.select(current.dictionary), null, concise, force = true,
+            record, current, cleanupTerms(current, record, record.rawTranscript), null, concise, force = true,
         )
         val result = postProcessor.process(record.rawTranscript, request)
         reportCleanupProblem(result.configurationProblem, result.applied)
@@ -1106,7 +1127,7 @@ class DictationOrchestrator(
 
     private suspend fun retryStreaming(record: DictationRecord, audio: String, recordId: Long, automatic: Boolean): RetryResult {
         val settings = settings.current
-        val transcript = transcribeWav(audio, RETRY_REPLAY_SPEED, null)
+        val transcript = transcribeWav(audio, RETRY_REPLAY_SPEED, termContext(record, record.rawTranscript), null)
         record.costEstimate = (record.costEstimate ?: 0.0) + CostEstimator.sttCost(settings.speechModel, billedSeconds(transcript.termination, transcript.wallClockMs / 1000.0))
         record.updatedAt = clock()
         if (transcript.termination == null) {
@@ -1125,7 +1146,7 @@ class DictationOrchestrator(
         }
 
         val request = WritingOptions.saved(record).request(
-            record, settings, KeytermsSelector.select(settings.dictionary), transcript.pauseMarkedText, record.shortened,
+            record, settings, cleanupTerms(settings, record, transcript.text), transcript.pauseMarkedText, record.shortened,
         )
         val result = postProcessor.process(transcript.text, request)
         reportCleanupProblem(result.configurationProblem, result.applied)
@@ -1159,7 +1180,10 @@ class DictationOrchestrator(
     }
 
     /** Streams a WAV file through a fresh transcriber session. Used by Retry and the debug stream test. */
-    suspend fun transcribeWav(wavPath: String, speed: Double, onTurn: ((TurnMessage) -> Unit)?): WavTranscription = replayGate.withLock {
+    suspend fun transcribeWav(wavPath: String, speed: Double, onTurn: ((TurnMessage) -> Unit)?): WavTranscription =
+        transcribeWav(wavPath, speed, null, onTurn)
+
+    private suspend fun transcribeWav(wavPath: String, speed: Double, context: String?, onTurn: ((TurnMessage) -> Unit)?): WavTranscription = replayGate.withLock {
         val settings = settings.current
         val assembler = TranscriptAssembler()
         val capture = captures.createWavReplay(wavPath, speed)
@@ -1187,7 +1211,7 @@ class DictationOrchestrator(
         try {
             val started = clock()
             try {
-                withTimeout(CONNECT_TIMEOUT_MS + 2_000) { transcriber.connect(buildSessionOptions(settings)) }
+                withTimeout(CONNECT_TIMEOUT_MS + 2_000) { transcriber.connect(sessionOptions(settings, context)) }
             } catch (e: TimeoutCancellationException) {
                 // A failure Retry reports, as in a dictation; left as a cancellation it would end the Retry without a word.
                 throw TimeoutException("Connection timed out")
@@ -1256,6 +1280,7 @@ class DictationOrchestrator(
         private val bytes = AtomicLong()
 
         @Volatile var context: ForegroundContext = ForegroundContext.Unknown
+        @Volatile var sentTerms: List<String>? = null
 
         @Volatile var rule = ResolvedRule(Tone.Neutral, CleanupLevel.Light, InsertMethod.Direct, null, "default")
 
@@ -1393,9 +1418,9 @@ class DictationOrchestrator(
         fun insertMethodFor(target: ForegroundContext, settings: AppSettings): InsertMethod =
             AppRulesResolver.resolve(target, settings.appRules, settings.defaultTone, settings.defaultCleanupLevel, settings.insertMethod).insertMethod
 
-        fun sessionOptions(settings: AppSettings) = SessionOptions(
+        fun sessionOptions(settings: AppSettings, context: String? = null) = SessionOptions(
             speechModel = settings.speechModel,
-            keyterms = KeytermsSelector.select(settings.dictionary),
+            keyterms = KeytermsSelector.select(settings.dictionary, context = context),
             languageCodes = settings.languageCodes?.takeIf { it.isNotBlank() },
             minTurnSilenceMs = DICTATION_MIN_TURN_SILENCE_MS,
             maxTurnSilenceMs = DICTATION_MAX_TURN_SILENCE_MS,

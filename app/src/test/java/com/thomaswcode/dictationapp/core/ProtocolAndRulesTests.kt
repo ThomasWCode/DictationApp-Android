@@ -14,6 +14,7 @@ import com.thomaswcode.dictationapp.core.insertion.InsertionTextFormatter
 import com.thomaswcode.dictationapp.core.rules.AppRule
 import com.thomaswcode.dictationapp.core.rules.AppRulesResolver
 import com.thomaswcode.dictationapp.core.rules.LegacyAppRules
+import com.thomaswcode.dictationapp.core.settings.AppSettings
 import com.thomaswcode.dictationapp.core.transcription.BeginMessage
 import com.thomaswcode.dictationapp.core.transcription.ErrorMessage
 import com.thomaswcode.dictationapp.core.transcription.SessionOptions
@@ -149,6 +150,7 @@ class SessionOptionsAndParserTest {
     @Test
     fun buildsQueryStringWithAllParameters() {
         val q = SessionOptions(
+            speechModel = AppSettings.SPEECH_MODEL_PRO,
             keyterms = listOf("LSHTM", "rifapentine"),
             languageCodes = "en,de",
             minTurnSilenceMs = 400,
@@ -168,7 +170,7 @@ class SessionOptionsAndParserTest {
     @Test
     fun promptIsOnlySentToProAndTruncatedAndSpacesAreNotPlus() {
         val long = "a b" + "x".repeat(2000)
-        val pro = SessionOptions(prompt = long).buildQueryString()
+        val pro = SessionOptions(speechModel = AppSettings.SPEECH_MODEL_PRO, prompt = long).buildQueryString()
         assertTrue(pro.contains("prompt=a%20b"))
         assertFalse(pro.contains("+"))
         assertEquals(SessionOptions.MAX_PROMPT_LENGTH + 2, pro.substringAfter("prompt=").substringBefore('&').length) // one space -> %20

@@ -471,9 +471,9 @@ private fun RuleOption(label: String, value: Boolean?, onChange: (Boolean?) -> U
 private fun RulePreview(rule: AppRule) {
     val s by LocalGraph.current.settings.flow.collectAsStateWithLifecycle()
     var sample by remember { mutableStateOf("By the way, probably tomorrow.") }
-    val terms = remember(s.dictionary) { KeytermsSelector.select(s.dictionary) }
     val result = remember(s, sample, rule) {
         val context = ForegroundContext.Unknown.copy(packageName = rule.packageGlob.orEmpty(), url = rule.urlHost)
+        val terms = KeytermsSelector.select(s.dictionary, context = listOfNotNull(context.packageName, context.urlHost, sample).joinToString(" "))
         val resolved = AppRulesResolver.resolve(context, listOf(rule.copy(enabled = true)), s.defaultTone, s.defaultCleanupLevel, s.insertMethod)
         val request = PostProcessRequest(
             resolved.level, resolved.tone, terms, context.appName, context.url, resolved.hint,

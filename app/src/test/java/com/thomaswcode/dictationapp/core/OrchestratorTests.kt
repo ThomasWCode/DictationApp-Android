@@ -152,7 +152,10 @@ class FakeTranscriber(private val autoConnect: Boolean = false, private val auto
     override val isConnected: Boolean get() = begin.isCompleted && !aborted
     override val connectLatencyMs: Long? = 5
 
+    @Volatile var keyterms: List<String>? = null
+
     override suspend fun connect(options: SessionOptions): BeginMessage {
+        keyterms = options.keyterms
         if (connectTimesOut) withTimeout(1) { awaitCancellation() }
         if (autoConnect) begin.complete(BeginMessage("auto"))
         return begin.await()
@@ -163,7 +166,9 @@ class FakeTranscriber(private val autoConnect: Boolean = false, private val auto
         if (frames.incrementAndGet() == 1 && autoTurnText != null) onTurn?.invoke(TurnMessage(0, true, true, autoTurnText, autoTurnText))
     }
 
-    override fun updateConfiguration(keyterms: List<String>?, prompt: String?) = Unit
+    override fun updateConfiguration(keyterms: List<String>?, prompt: String?) {
+        this.keyterms = keyterms
+    }
 
     /** When set, the closing turn is reported at once and the summary waits for this gate (the real order). */
     @Volatile var summaryGate: CompletableDeferred<Unit>? = null
@@ -1025,6 +1030,23 @@ class DictationOrchestratorTest {
         start()
         dictate("Paste this.")
         assertEquals(InsertMethod.Paste, inserter.inserted.single().second)
+    }
+
+    @Test
+    fun rankedTermsFollowTheWindowAndTranscriptWithoutAddingTheTitle() {
+        val frequent = (1..100).map { DictionaryTerm("unused$it", useCount = 10) }
+        settings.update { it.copy(dictionary = frequent + DictionaryTerm("DailyBoard") + DictionaryTerm("ProjectLog")) }
+        context = editable.copy(windowTitle = "DailyBoard private title")
+        start()
+        dictate("Open ProjectLog.")
+        val speech = transcriber.keyterms.orEmpty()
+        assertEquals(100, speech.size)
+        assertTrue("DailyBoard" in speech)
+        assertFalse("DailyBoard private title" in speech)
+        val selected = post.requests.single().keyterms
+        assertTrue("DailyBoard" in selected)
+        assertTrue("ProjectLog" in selected)
+        assertFalse("DailyBoard private title" in selected)
     }
 
     @Test

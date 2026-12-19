@@ -15,6 +15,7 @@ import com.anthropic.models.messages.ThinkingConfigBetweenTools
 import com.anthropic.models.messages.ThinkingConfigDisabled
 import com.thomaswcode.dictationapp.core.transcription.TranscriptAssembler
 import com.thomaswcode.dictationapp.core.Logger
+import com.thomaswcode.dictationapp.core.dictionary.TechnicalVocabulary
 import com.thomaswcode.dictationapp.core.settings.ApiKeyProvider
 import com.thomaswcode.dictationapp.core.settings.AppSettings
 import kotlinx.coroutines.TimeoutCancellationException
@@ -171,6 +172,11 @@ class LlmPostProcessor(
                             validation = ValidationResult(false, validation.text, "disabled-shortening")
                         }
 
+                        val text = if (validation.isValid) WritingRules.finish(fallback, validation.text, request) else ""
+                        if (validation.isValid && !TechnicalVocabulary.preservesReferences(fallback, text, request.keyterms)) {
+                            validation = ValidationResult(false, validation.text, "changed-reference")
+                        }
+
                         if (!validation.isValid) {
                             attempts.add("$model:invalid-${validation.reason}")
                             // Reason and size only: log files outlive the history retention, so no dictated text.
@@ -181,7 +187,6 @@ class LlmPostProcessor(
                         val elapsed = (System.nanoTime() - started) / 1_000_000
                         lastCallAt = System.nanoTime()
                         logger.info("LLM cleanup via $model in $elapsed ms (level=${request.level}, tone=${request.tone}, pauses=$pauseMarkers, stop=${stop ?: "none"}, tokens=${parsed.inputTokens}+${parsed.outputTokens}, cache read ${parsed.cacheRead} write ${parsed.cacheWrite})")
-                        val text = WritingRules.finish(fallback, validation.text, request)
                         return@withTimeout PostProcessResult(text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem, parsed.cacheRead, parsed.cacheWrite)
                     } catch (e: LunaHttpError) {
                         attempts.add("$model:http-${e.code}")

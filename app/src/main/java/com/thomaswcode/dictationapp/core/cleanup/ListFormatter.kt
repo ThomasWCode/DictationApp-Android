@@ -41,18 +41,29 @@ object ListFormatter {
         return markers
     }
 
+    // A transcriber can end a turn between the count and the item ("- 2. Cables.").
+    // Join only a count at the start of a bullet. Keep decimals, numbered lists and mixed-case names.
+    private val splitBullet = Regex("""(?m)^([ \t]*[-*•][ \t]+[0-9]+)\.[ \t]+([\p{L}][\p{L}\p{N}'’\-]*|\uE001)(?:\.(?=[ \t]*\r?$))?""")
+
+    internal fun joinBulletQuantities(text: String): String = splitBullet.replace(text) { m ->
+        val item = m.groupValues[2]
+        val capitalised = item.length > 1 && item.first().isUpperCase() && item.drop(1).all { it.isLowerCase() }
+        m.groupValues[1] + " " + if (capitalised) item.lowercase() else item
+    }
+
     fun format(text: String): String {
         if (text.isBlank()) {
             return text
         }
 
-        var markers = marker.findAll(text)
+        val joined = joinBulletQuantities(text)
+        var markers = marker.findAll(joined)
             .map { Marker(it.range.first, it.value.length, valueOf(it)) }
             .filter { it.value > 0 }
             .toList()
         if (markers.size < 2) {
-            markers = naturalMarkers(text)
-            if (markers.size < 2) return text
+            markers = naturalMarkers(joined)
+            if (markers.size < 2) return joined
         }
 
         // Collect ascending runs 1, 2, 3, ... in text order; a run of at least two markers is a list.
@@ -71,13 +82,13 @@ object ListFormatter {
 
         val listMarkers = runs.filter { it.size >= 2 }.flatten().sortedBy { it.index }
         if (listMarkers.isEmpty()) {
-            return text
+            return joined
         }
 
-        val sb = StringBuilder(text.length + listMarkers.size * 4)
+        val sb = StringBuilder(joined.length + listMarkers.size * 4)
         var pos = 0
         for (m in listMarkers) {
-            sb.append(trailingJoiner.replace(text.substring(pos, m.index), ""))
+            sb.append(trailingJoiner.replace(joined.substring(pos, m.index), ""))
             if (sb.isNotEmpty() && sb[sb.length - 1] != '\n') {
                 sb.append('\n')
             }
@@ -85,12 +96,12 @@ object ListFormatter {
             sb.append(m.value).append(". ")
             pos = m.index + m.length
             // Skip whitespace and a stray punctuation mark right after the marker ("number one, buy milk").
-            while (pos < text.length && (text[pos].isWhitespace() || text[pos] == ',' || text[pos] == ':')) {
+            while (pos < joined.length && (joined[pos].isWhitespace() || joined[pos] == ',' || joined[pos] == ':')) {
                 pos++
             }
         }
 
-        sb.append(text.substring(pos))
+        sb.append(joined.substring(pos))
         return sb.toString().trim()
     }
 

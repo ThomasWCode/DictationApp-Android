@@ -136,7 +136,7 @@ class PromptBuilderTest {
     fun sessionsWaitForARealPauseBeforeEndingATurn() {
         // AssemblyAI's 100 ms default split sentences at every pause to think.
         val query = com.thomaswcode.dictationapp.core.session.DictationOrchestrator
-            .sessionOptions(com.thomaswcode.dictationapp.core.settings.AppSettings()).buildQueryString()
+            .sessionOptions(com.thomaswcode.dictationapp.core.settings.AppSettings(speechModel = "universal-3-5-pro")).buildQueryString()
         assertTrue(query, query.contains("min_turn_silence=1000"))
         assertTrue(query, query.contains("max_turn_silence=3600"))
     }

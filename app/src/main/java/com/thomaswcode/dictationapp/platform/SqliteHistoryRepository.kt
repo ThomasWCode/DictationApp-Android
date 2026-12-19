@@ -20,7 +20,7 @@ import java.io.File
  * Windows FTS5 store: the platform SQLite always has FTS4, FTS5 is not guaranteed. Migrations are versioned
  * SQL scripts applied by [SQLiteOpenHelper]'s onCreate/onUpgrade.
  */
-class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : HistoryRepository {
+class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : HistoryRepository, java.io.Closeable {
     private val helper = object : SQLiteOpenHelper(context, name, null, MIGRATIONS.size) {
         override fun onConfigure(db: SQLiteDatabase) {
             db.enableWriteAheadLogging()
@@ -39,6 +39,8 @@ class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : Histo
 
     private suspend fun <T> io(block: (SQLiteDatabase) -> T): T = withContext(Dispatchers.IO) { block(helper.writableDatabase) }
 
+    override fun close() = helper.close()
+
     override suspend fun initialise() {
         io { }
     }
@@ -49,6 +51,11 @@ class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : Histo
 
     override suspend fun update(record: DictationRecord) = io { db ->
         db.update("dictations", values(record), "id = ?", arrayOf(record.id.toString()))
+        Unit
+    }
+
+    override suspend fun updateCost(id: Long, cost: Double) = io { db ->
+        db.update("dictations", ContentValues().apply { put("cost_estimate", cost) }, "id = ?", arrayOf(id.toString()))
         Unit
     }
 
@@ -142,6 +149,7 @@ class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : Histo
         put("llm_model", r.llmModel)
         put("failure_reason", r.failureReason)
         put("ai_edit_undone", if (r.aiEditUndone) 1 else 0)
+        put("writing_options", r.writingOptions)
         put("shortened", if (r.shortened) 1 else 0)
     }
 
@@ -166,13 +174,14 @@ class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : Histo
         failureReason = c.getString(17),
         aiEditUndone = c.getInt(18) != 0,
         shortened = c.getInt(19) != 0,
+        writingOptions = c.getString(20),
     )
 
     companion object {
         const val DB_NAME = "history.db"
 
         private const val COLUMNS =
-            "id, created_at, updated_at, raw_transcript, cleaned_text, inserted_text, tone, level, package_name, app_label, window_title, url, duration_ms, audio_path, cost_estimate, status, llm_model, failure_reason, ai_edit_undone, shortened"
+            "id, created_at, updated_at, raw_transcript, cleaned_text, inserted_text, tone, level, package_name, app_label, window_title, url, duration_ms, audio_path, cost_estimate, status, llm_model, failure_reason, ai_edit_undone, shortened, writing_options"
 
         /** One list of statements per schema version; SQLiteOpenHelper records the version reached. */
         private val MIGRATIONS: List<List<String>> = listOf(
@@ -232,6 +241,7 @@ class SqliteHistoryRepository(context: Context, name: String? = DB_NAME) : Histo
             ),
             // v2: finished with the bubble's shorten button, so a retry shortens too
             listOf("ALTER TABLE dictations ADD COLUMN shortened INTEGER NOT NULL DEFAULT 0"),
+            listOf("ALTER TABLE dictations ADD COLUMN writing_options TEXT"),
         )
 
         /**

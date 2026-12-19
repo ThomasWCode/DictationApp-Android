@@ -58,12 +58,18 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.thomaswcode.dictationapp.core.cleanup.CleanupLevel
+import com.thomaswcode.dictationapp.core.cleanup.PostProcessRequest
 import com.thomaswcode.dictationapp.core.cleanup.Tone
+import com.thomaswcode.dictationapp.core.cleanup.WritingRules
 import com.thomaswcode.dictationapp.core.dictionary.CorrectionDiffer
 import com.thomaswcode.dictationapp.core.dictionary.DictionaryTerm
+import com.thomaswcode.dictationapp.core.dictionary.KeytermsSelector
 import com.thomaswcode.dictationapp.core.history.DictationRecord
+import com.thomaswcode.dictationapp.core.insertion.ForegroundContext
 import com.thomaswcode.dictationapp.core.insertion.InsertMethod
 import com.thomaswcode.dictationapp.core.rules.AppRule
+import com.thomaswcode.dictationapp.core.rules.AppRulesResolver
+import com.thomaswcode.dictationapp.core.settings.Corrections
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,6 +107,7 @@ fun DictionaryScreen(onBack: () -> Unit, onCorrect: () -> Unit) {
         }
 
         Buttons { FilledTonalButton(onClick = onCorrect) { Text("Correct last dictation…") } }
+        WritingProfileControls(s.replacements)
 
         if (s.dictionary.isNotEmpty()) {
             SectionHeader("${s.dictionary.size} terms")
@@ -130,7 +137,7 @@ fun DictionaryScreen(onBack: () -> Unit, onCorrect: () -> Unit) {
 
 /**
  * "Correct last dictation": fix the misheard words in the last inserted text; a word-level diff proposes
- * the replacements as new starred dictionary terms.
+ * the replacements as new starred dictionary terms and optional automatic corrections.
  */
 @Composable
 fun CorrectionScreen(onBack: () -> Unit) {
@@ -142,7 +149,8 @@ fun CorrectionScreen(onBack: () -> Unit) {
     var edited by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     val candidates = remember { mutableStateListOf<Pair<String, String>>() }
-    val chosen = remember { mutableStateListOf<String>() }
+    val chosen = remember { mutableStateListOf<Pair<String, String>>() }
+    var rememberPairs by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         record = graph.history.latest()
         record?.let {
@@ -164,7 +172,12 @@ fun CorrectionScreen(onBack: () -> Unit) {
         Panel {
             OutlinedTextField(
                 value = edited,
-                onValueChange = { edited = it },
+                onValueChange = {
+                    edited = it
+                    candidates.clear()
+                    chosen.clear()
+                    status = ""
+                },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp).padding(12.dp),
                 shape = RoundedCornerShape(14.dp),
             )
@@ -181,8 +194,12 @@ fun CorrectionScreen(onBack: () -> Unit) {
 
                 CorrectionDiffer.diff(original, edited).forEach { c ->
                     val to = CorrectionDiffer.suggestTerms(listOf(c)).firstOrNull() ?: return@forEach
-                    candidates += c.from to to
-                    chosen += to
+                    val from = c.from.trim { !it.isLetterOrDigit() }
+                    val pair = from to to
+                    if (from.isNotBlank() && "=>" !in from && pair !in candidates) {
+                        candidates += pair
+                        chosen += pair
+                    }
                 }
                 status = if (candidates.isEmpty()) "No word changes found." else "${candidates.size} candidate term${if (candidates.size == 1) "" else "s"}. Untick any you do not want."
             }) { Text("Find corrections") }
@@ -191,24 +208,31 @@ fun CorrectionScreen(onBack: () -> Unit) {
         if (status.isNotEmpty()) Hint(status)
         if (candidates.isNotEmpty()) {
             Panel {
-                candidates.forEach { (from, to) ->
+                candidates.forEach { pair ->
+                    val (from, to) = pair
                     Row(
-                        Modifier.fillMaxWidth().clickable { if (to in chosen) chosen.remove(to) else chosen.add(to) }.padding(horizontal = 8.dp),
+                        Modifier.fillMaxWidth().clickable { if (pair in chosen) chosen.remove(pair) else chosen.add(pair) }.padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = to in chosen, onCheckedChange = null, modifier = Modifier.padding(8.dp))
-                        Text("\"$from\" → ", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(to, style = MaterialTheme.typography.bodyLarge)
+                        Checkbox(checked = pair in chosen, onCheckedChange = null, modifier = Modifier.padding(8.dp))
+                        Text("$from → $to", style = MaterialTheme.typography.bodyLarge)
                     }
                 }
             }
 
+            SwitchRow("Remember corrections", "Automatically replace the selected phrases in all apps. This replaces any existing corrections for them.", rememberPairs) { rememberPairs = it }
+            val conflict = rememberPairs && chosen.distinctBy { it.first.lowercase() }.size != chosen.size
+            if (conflict) Hint("Choose just one replacement for each phrase.")
             Buttons {
-                Button(enabled = chosen.isNotEmpty(), onClick = {
-                    val terms = chosen.distinctBy { it.lowercase() }
+                Button(enabled = chosen.isNotEmpty() && !conflict, onClick = {
+                    val terms = chosen.map { it.second }.distinctBy { it.lowercase() }
+                    val pairs = chosen.joinToString("\n") { (from, to) -> "$from => $to" }
                     graph.settings.update { st ->
                         val add = terms.filter { t -> st.dictionary.none { it.term.equals(t, ignoreCase = true) } }.map { DictionaryTerm(it, starred = true) }
-                        st.copy(dictionary = st.dictionary + add)
+                        st.copy(
+                            dictionary = st.dictionary + add,
+                            replacements = if (rememberPairs) Corrections.merge(st.replacements, pairs) else st.replacements,
+                        )
                     }
                     scope.launch {
                         if (edited != original) {
@@ -218,7 +242,7 @@ fun CorrectionScreen(onBack: () -> Unit) {
                         }
                         onBack()
                     }
-                }) { Text("Add ${chosen.size} to dictionary") }
+                }) { Text(if (rememberPairs) "Save terms and corrections" else "Add terms to dictionary") }
             }
         }
     }
@@ -365,6 +389,16 @@ private fun RuleEditor(rule: AppRule, onDismiss: () -> Unit, onSave: (AppRule) -
     var method by remember { mutableStateOf(rule.insertMethod) }
     var hint by remember { mutableStateOf(rule.hint.orEmpty()) }
     var picking by remember { mutableStateOf(false) }
+    var options by remember { mutableStateOf(rule) }
+    val draft = options.copy(
+        packageGlob = if (isWebsite) null else pkg.trim(),
+        urlHost = if (isWebsite) ForegroundContext.Unknown.copy(url = host.trim()).urlHost else null,
+        label = if (isWebsite) null else label,
+        tone = tone,
+        level = level,
+        insertMethod = method,
+        hint = hint.trim().ifEmpty { null },
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -388,24 +422,21 @@ private fun RuleEditor(rule: AppRule, onDismiss: () -> Unit, onSave: (AppRule) -
                 }
                 Dropdown("Insertion", method, listOf(null, InsertMethod.Direct, InsertMethod.Paste), { if (it == null) "Default" else if (it == InsertMethod.Paste) "Paste" else "Type" }, { method = it })
                 OutlinedTextField(hint, { hint = it }, label = { Text("Hint for the AI") }, placeholder = { Text("This is a chat message.") }, modifier = Modifier.fillMaxWidth())
+                RuleOption("Acronyms (by the way → btw)", options.acronyms) { options = options.copy(acronyms = it) }
+                Text("On by default for Casual in WhatsApp.", style = MaterialTheme.typography.bodySmall)
+                RuleOption("Short words in Casual (tomorrow → tmrw)", options.clipWords) { options = options.copy(clipWords = it) }
+                RuleOption("Omit the final full stop", options.omitPeriod) { options = options.copy(omitPeriod = it) }
+                RuleOption("Shorten every dictation", options.concise) { options = options.copy(concise = it) }
+                RuleOption("Fast local cleanup for simple replies", options.fast) { options = options.copy(fast = it) }
+                Text("Fast cleanup is on by default. Other options inherit the app rule or stay off.", style = MaterialTheme.typography.bodySmall)
+                CorrectionField(options.replacements) { options = options.copy(replacements = it) }
+                RulePreview(draft)
             }
         },
         confirmButton = {
             TextButton(
-                enabled = if (isWebsite) host.isNotBlank() else pkg.isNotBlank(),
-                onClick = {
-                    onSave(
-                        rule.copy(
-                            packageGlob = if (isWebsite) null else pkg.trim(),
-                            urlHost = if (isWebsite) host.trim().removePrefix("https://").removePrefix("http://").substringBefore('/') else null,
-                            label = if (isWebsite) null else label,
-                            tone = tone,
-                            level = level,
-                            insertMethod = method,
-                            hint = hint.trim().ifEmpty { null },
-                        ),
-                    )
-                },
+                enabled = draft.displayTarget.isNotBlank() && Corrections.valid(draft.replacements),
+                onClick = { onSave(draft) },
             ) { Text("Save") }
         },
         dismissButton = {
@@ -423,6 +454,39 @@ private fun RuleEditor(rule: AppRule, onDismiss: () -> Unit, onSave: (AppRule) -
             picking = false
         }
     }
+}
+
+@Composable
+private fun RuleOption(label: String, value: Boolean?, onChange: (Boolean?) -> Unit) {
+    Dropdown(label, value, listOf(null, true, false), {
+        when (it) {
+            null -> "Default"
+            true -> "On"
+            false -> "Off"
+        }
+    }, onChange)
+}
+
+@Composable
+private fun RulePreview(rule: AppRule) {
+    val s by LocalGraph.current.settings.flow.collectAsStateWithLifecycle()
+    var sample by remember { mutableStateOf("By the way, probably tomorrow.") }
+    val terms = remember(s.dictionary) { KeytermsSelector.select(s.dictionary) }
+    val result = remember(s, sample, rule) {
+        val context = ForegroundContext.Unknown.copy(packageName = rule.packageGlob.orEmpty(), url = rule.urlHost)
+        val resolved = AppRulesResolver.resolve(context, listOf(rule.copy(enabled = true)), s.defaultTone, s.defaultCleanupLevel, s.insertMethod)
+        val request = PostProcessRequest(
+            resolved.level, resolved.tone, terms, context.appName, context.url, resolved.hint,
+            concise = resolved.concise, ruleShortening = resolved.concise, fast = resolved.fast, acronyms = resolved.acronyms,
+            clipWords = resolved.clipWords, omitPeriod = resolved.omitPeriod,
+            replacements = s.replacements + "\n" + resolved.replacements,
+        )
+        WritingRules.format(sample, request)
+    }
+    OutlinedTextField(sample, { sample = it }, label = { Text("Try a phrase") }, modifier = Modifier.fillMaxWidth())
+    Text("Local preview", style = MaterialTheme.typography.labelLarge)
+    Text(result, style = MaterialTheme.typography.bodyLarge)
+    Text("Uses this rule and your defaults. AI edits and other app rules are excluded.", style = MaterialTheme.typography.bodySmall)
 }
 
 // ---------------------------------------------------------------- App picker

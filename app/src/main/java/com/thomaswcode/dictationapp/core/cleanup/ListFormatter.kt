@@ -20,17 +20,39 @@ object ListFormatter {
 
     private data class Marker(val index: Int, val length: Int, val value: Int)
 
+    private val ordinals = "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth".split('|')
+    private val natural = Regex("""(?i)\b(${(ordinals + words.keys).joinToString("|")})\b[,:]?(?=\s+\S)""")
+    private val introduction = Regex("""(?i)(?:[.:!?]|\b(?:list|steps|things|items|points|tasks|reasons|options))\s*$""")
+    private val rank = Regex("""(?i)^\s+(?:place|prize|class|name|time|day|year|person|choice|floor|half|attempt|priority|item|point)\b""")
+
+    // Bare counts need punctuation after the markers. Ordinals also work with a clear lead-in or a third item.
+    private fun naturalMarkers(text: String): List<Marker> {
+        val markers = mutableListOf<Marker>()
+        for (m in natural.findAll(text)) {
+            val word = m.groupValues[1].lowercase()
+            val ordinal = ordinals.indexOf(word) + 1
+            val value = if (ordinal > 0) ordinal else words.getValue(word)
+            if (value != markers.size + 1 || (ordinal == 0 && m.value.last() !in ",:")) continue
+            if (value == 1 && m.range.first > 0 && !introduction.containsMatchIn(text.substring(0, m.range.first))) continue
+            if (ordinal > 0 && m.value.last() !in ",:" && rank.containsMatchIn(text.substring(m.range.last + 1))) continue
+            markers.add(Marker(m.range.first, m.value.length, value))
+        }
+        if (markers.size == 2 && markers.first().index == 0 && text.substring(0, markers[1].index).none { it in ",:.!?" }) return emptyList()
+        return markers
+    }
+
     fun format(text: String): String {
         if (text.isBlank()) {
             return text
         }
 
-        val markers = marker.findAll(text)
+        var markers = marker.findAll(text)
             .map { Marker(it.range.first, it.value.length, valueOf(it)) }
             .filter { it.value > 0 }
             .toList()
         if (markers.size < 2) {
-            return text
+            markers = naturalMarkers(text)
+            if (markers.size < 2) return text
         }
 
         // Collect ascending runs 1, 2, 3, ... in text order; a run of at least two markers is a list.

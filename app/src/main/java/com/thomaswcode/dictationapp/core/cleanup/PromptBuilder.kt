@@ -10,6 +10,7 @@ data class PromptContext(
     val pauseMarkers: Boolean = false,
     /** Shorten (the bubble's →| button): replaces the cleanup level's instruction and the length rule. */
     val concise: Boolean = false,
+    val ruleShortening: Boolean = false,
 )
 
 /** Pure. Builds the system prompt for the cleanup call. Same wording as the Windows app. */
@@ -48,7 +49,7 @@ object PromptBuilder {
         append("4. Preserve the exact spelling and capitalisation of these terms if present: ")
         appendLine(if (ctx.keyterms.isEmpty()) "(none)" else ctx.keyterms.joinToString(", "))
         if (ctx.concise) {
-            append("5. Shorten: ").appendLine(conciseInstruction(ctx.tone))
+            append("5. Shorten: ").appendLine(conciseInstruction(ctx.tone, ctx.ruleShortening))
         } else {
             append("5. Cleanup level: ").appendLine(levelInstruction(ctx.level))
         }
@@ -68,7 +69,7 @@ object PromptBuilder {
             appendLine("Make it as short as these rules allow, but never drop a detail.")
             appendLine()
             appendLine("Example:")
-            appendLine(conciseExample(ctx.tone))
+            appendLine(conciseExample(ctx.tone, ctx.ruleShortening))
         } else {
             appendLine("Output length must stay within ±20% of the input word count except where disfluencies are removed.")
             appendLine()
@@ -82,13 +83,20 @@ object PromptBuilder {
      * stays; spoken padding goes. Spoken set phrases become their lowercase abbreviations in every tone; clipped words
      * ("eve") only in Casual, where they read naturally (a WhatsApp message, say).
      */
-    fun conciseInstruction(tone: Tone): String = buildString {
+    fun conciseInstruction(tone: Tone, ruleShortening: Boolean = false): String = buildString {
         append("The speaker wants this shorter than they said it, as they would have written it. Remove what comes from ")
         append("speaking rather than writing: fillers, false starts, repetition, rambling lead-ins, asides and whole sections ")
         append("that add nothing, and long-winded phrasing (\"I was just wondering if you might be able to\" -> \"could you\"). ")
         append("Keep EVERY detail: every fact, name, number, date, time, place, request, question, reason and feeling the ")
         append("speaker gave, with times, dates and places in their words. Tighten their words; do not summarise in your own ")
-        append("words, and add nothing. Write spoken set ")
+        append("words, and add nothing. ")
+        if (ruleShortening) {
+            // The app applies its own acronym and clipping settings after validating the reply.
+            append("Keep phrases and words written out. Do not introduce abbreviations or clip words.")
+            return@buildString
+        }
+
+        append("Write spoken set ")
         append("phrases as their common abbreviations, always in lowercase, even at the start of a sentence (\"oh my god\" -> ")
         append("\"omg\", \"by the way\" -> \"btw\", \"to be honest\" -> \"tbh\", \"I don't know\" -> \"idk\").")
         if (tone == Tone.Casual) {
@@ -113,10 +121,12 @@ object PromptBuilder {
     fun lowercaseAbbreviations(text: String, keepAsIs: Collection<String> = emptyList()): String =
         ABBREVIATIONS.replace(text) { m -> if (m.value in keepAsIs) m.value else m.value.lowercase() }
 
-    private fun conciseExample(tone: Tone): String =
+    private fun conciseExample(tone: Tone, ruleShortening: Boolean): String =
         "Input: oh my god so I was thinking um you know about the thing on saturday evening and I was just wondering if " +
             "you might be able to bring the speakers because ours are broken and the party starts at eight\n" +
-            if (tone == Tone.Casual) {
+            if (ruleShortening) {
+                "Output: Oh my god, could you bring the speakers on Saturday evening? Ours are broken and the party starts at 8."
+            } else if (tone == Tone.Casual) {
                 "Output: omg, could you bring the speakers on Saturday eve? Ours are broken and the party starts at 8."
             } else {
                 "Output: omg, could you bring the speakers on Saturday evening? Ours are broken and the party starts at 8."

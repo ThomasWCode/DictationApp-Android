@@ -267,6 +267,10 @@ class InMemoryHistory : HistoryRepository {
         records.replaceAll { if (it.id == record.id) record.copy() else it }
     }
 
+    override suspend fun updateCost(id: Long, cost: Double) {
+        records.replaceAll { if (it.id == id) it.copy(costEstimate = cost) else it }
+    }
+
     override suspend fun get(id: Long) = records.firstOrNull { it.id == id }?.copy()
 
     override suspend fun search(query: String?, limit: Int) = records.sortedByDescending { it.createdAt }.take(limit)
@@ -486,6 +490,57 @@ class DictationOrchestratorTest {
     }
 
     @Test
+    fun aSecondRecordingCanStartWhileCleanupRunsAndResultsStayOrdered() {
+        val gate = CompletableDeferred<Unit>()
+        post.gate = gate
+        start()
+        orchestrator.press()
+        waitForArmed()
+        transcriber.completeConnect()
+        waitForState(DictationState.Recording)
+        transcriber.raiseTurn(0, "First.", true, true)
+        orchestrator.release()
+        waitFor("first cleanup") { post.requests.size == 1 }
+        orchestrator.press()
+        waitFor("second stream") { transcribers.size == 2 }
+        post.gate = null
+        transcriber.completeConnect()
+        waitForState(DictationState.Recording)
+        transcriber.raiseTurn(0, "Second.", true, true)
+        orchestrator.release()
+        waitForState(DictationState.Inserting)
+        assertTrue(inserter.inserted.isEmpty())
+        gate.complete(Unit)
+        waitForIdleSession()
+        assertEquals(listOf("First.", "Second."), history.records.map { it.rawTranscript })
+    }
+
+    @Test
+    fun aMissingSummaryWithoutAConfirmedTurnKeepsTheRecording() {
+        transcriberFactory = { FakeTranscriber().also { it.sendTermination = false } }
+        start()
+        dictate("Possibly incomplete.")
+        assertTrue(inserter.inserted.isEmpty())
+        assertEquals(RecordStatus.Failed, history.records.single().status)
+        assertEquals(1, scheduledRetries.size)
+    }
+
+    @Test
+    fun recleanUsesTheSavedAppRuleWithoutChangingHistory() {
+        start()
+        dictate("By the way.")
+        settings.update { it.copy(appRules = emptyList()) }
+        val record = history.records.single()
+        runBlocking { orchestrator.reclean(record, true) }
+        assertTrue(post.requests.last().acronyms)
+        assertTrue(post.requests.last().concise)
+        assertTrue(post.requests.last().forceRemote)
+        assertEquals("chat", post.requests.last().appHint)
+        assertFalse(record.shortened)
+        assertEquals("By the way.", record.rawTranscript)
+    }
+
+    @Test
     fun holdInsertsCleanedTextAndRecordsHistory() {
         start()
         orchestrator.press()
@@ -523,8 +578,15 @@ class DictationOrchestratorTest {
     }
 
     @Test
-    fun theShortenButtonFinishesWithAShorteningCleanupEvenAtLevelNone() {
-        settings.update { it.copy(appRules = emptyList(), defaultCleanupLevel = CleanupLevel.None) }
+    fun manualSpeechModeUsesTheAgentWithNoAutomaticSilenceOverride() {
+        val query = SessionOptions(speechModel = AppSettings.SPEECH_MODEL_AGENT_MANUAL, minTurnSilenceMs = 1000, maxTurnSilenceMs = 3600).buildQueryString()
+        assertTrue(query.contains("speech_model=assemblyai-stt-3-7-realtime-agent&mode=manual"))
+        assertFalse(query.contains("turn_silence"))
+    }
+
+    @Test
+    fun theConciseRuleAppliesOnNormalReleaseEvenAtLevelNone() {
+        settings.update { it.copy(appRules = listOf(AppRule(packageGlob = "com.whatsapp", concise = true)), defaultCleanupLevel = CleanupLevel.None) }
         start()
         orchestrator.press()
         orchestrator.enterHandsFree()
@@ -532,7 +594,7 @@ class DictationOrchestratorTest {
         waitForState(DictationState.Recording)
         capture.emit(1)
         transcriber.raiseTurn(0, "A long message.", true, true)
-        orchestrator.releaseShortened()
+        orchestrator.release()
         waitForIdleSession()
         val request = post.requests.single()
         assertTrue(request.concise)
@@ -834,7 +896,7 @@ class DictationOrchestratorTest {
     }
 
     @Test
-    fun pressWhileFinishingFlashesAndIsIgnored() {
+    fun aThirdRecordingCannotOvertakeTwoPendingDeliveries() {
         val gate = CompletableDeferred<Unit>()
         post.gate = gate
         start()
@@ -846,11 +908,18 @@ class DictationOrchestratorTest {
         orchestrator.release()
         waitForState(DictationState.PostProcessing)
         orchestrator.press()
+        waitFor("second stream") { transcribers.size == 2 }
+        transcriber.completeConnect()
+        waitForState(DictationState.Recording)
+        transcriber.raiseTurn(0, "Next.", true, true)
+        orchestrator.release()
+        waitForState(DictationState.PostProcessing)
+        orchestrator.press()
         waitFor("flash") { flashes.get() == 1 }
         gate.complete(Unit)
         waitForIdleSession()
-        assertEquals(1, transcribers.size)
-        assertEquals(1, history.records.size)
+        assertEquals(2, transcribers.size)
+        assertEquals(2, history.records.size)
     }
 
     @Test
@@ -902,7 +971,7 @@ class DictationOrchestratorTest {
 
     @Test
     fun insertMethodFollowsTheAppTheTextLandsIn() {
-        settings.update { it.copy(appRules = listOf(AppRule(packageGlob = "com.google.android.gm", insertMethod = InsertMethod.Paste, tone = Tone.Formal))) }
+        settings.update { it.copy(appRules = listOf(AppRule(packageGlob = "com.google.android.gm", insertMethod = InsertMethod.Paste, tone = Tone.Neutral))) }
         start()
         orchestrator.press()
         transcriber.completeConnect()
@@ -915,6 +984,22 @@ class DictationOrchestratorTest {
         // Paste from Gmail's rule; the tone chosen where the dictation started (no WhatsApp rule: default) is kept.
         assertEquals(InsertMethod.Paste, inserter.inserted.single().second)
         assertEquals(Tone.Neutral, post.requests.single().tone)
+    }
+
+    @Test
+    fun changingToAnAppWithADifferentStyleCopiesForReview() {
+        start()
+        orchestrator.press()
+        waitForArmed()
+        transcriber.completeConnect()
+        waitForState(DictationState.Recording)
+        waitFor("rule resolved") { hub.current.tone == Tone.Casual }
+        transcriber.raiseTurn(0, "Moved apps.", true, true)
+        context = editable.copy(windowId = 9, packageName = "other")
+        orchestrator.release()
+        waitForIdleSession()
+        assertTrue(inserter.inserted.isEmpty())
+        assertEquals(RecordStatus.CopiedOnly, history.records.single().status)
     }
 
     @Test

@@ -25,7 +25,7 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 /**
- * AudioRecord at 16 kHz mono PCM16 (no resampling needed on Android), sliced into 100 ms frames on a
+ * AudioRecord at 16 kHz mono PCM16 (no resampling needed on Android), sliced into 50 ms frames on a
  * dedicated thread. VOICE_RECOGNITION is the source tuned for speech-to-text: no heavy AGC or call-style
  * noise suppression. An accessibility service may record while another app is in front, which is what
  * lets the bubble dictate into any app.
@@ -131,7 +131,8 @@ class MicrophoneCapture(
             recordingFrom = record.routedDevice?.let(InputDevices::nameOf) ?: "the default microphone"
             logger.info("Recording from $recordingFrom" + (chosen?.let { " (chosen: ${InputDevices.nameOf(it)})" } ?: ""))
 
-            val buffer = ByteArray(AudioFrame.FRAME_BYTES)
+            // Read the smallest legal streaming chunk so release need only drain up to 50 ms of speech.
+            val buffer = ByteArray(AudioFrame.SAMPLE_RATE * 2 * 50 / 1000)
             var position = 0L
             while (running) {
                 var read = 0

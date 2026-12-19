@@ -10,8 +10,6 @@ import com.thomaswcode.dictationapp.core.audio.LevelMeter
 import com.thomaswcode.dictationapp.core.audio.MicrophoneAccessDeniedException
 import com.thomaswcode.dictationapp.core.audio.MicrophoneUnavailableException
 import com.thomaswcode.dictationapp.core.cleanup.CleanupLevel
-import com.thomaswcode.dictationapp.core.cleanup.PostProcessRequest
-import com.thomaswcode.dictationapp.core.cleanup.PostProcessorRouter
 import com.thomaswcode.dictationapp.core.cleanup.TextPostProcessor
 import com.thomaswcode.dictationapp.core.cleanup.Tone
 import com.thomaswcode.dictationapp.core.dictionary.KeytermsSelector
@@ -70,7 +68,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Owns the dictation state machine and runs one session at a time. Bubble events arrive on the main
+ * Owns one recording and up to one earlier delivery. Bubble events arrive on the main
  * thread and are funnelled through a single-reader channel so every decision is made in order. Audio
  * frames flow through a per-session channel to the socket sender, buffering until the server's Begin.
  */
@@ -99,7 +97,9 @@ class DictationOrchestrator(
     /** How long a stream that is down may take to come back once the user finishes ([RELEASE_RECONNECT_GRACE_MS]). */
     private val releaseGraceMs: Long = RELEASE_RECONNECT_GRACE_MS,
 ) {
-    val machine = DictationStateMachine()
+    @Volatile var machine = newMachine()
+        private set
+    @Volatile private var finishing: Job? = null
     private val events = Channel<ControlEvent>(Channel.UNLIMITED)
     private val ownerLock = Any()
     private val replayGate = Mutex()
@@ -112,6 +112,7 @@ class DictationOrchestrator(
     @Volatile private var session: DictationSession? = null
 
     @Volatile private var sessionJob: Job? = null
+    private var billingOnly: Job? = null
 
     /**
      * Set while a Retry streams. A dictation and a Retry both stream to AssemblyAI and end on the clipboard, so one at a
@@ -134,10 +135,10 @@ class DictationOrchestrator(
     /** Until when new streaming connections are refused, as if offline (debug hook, [simulateNetworkOutage]). */
     @Volatile private var simulatedOutageUntil = 0L
 
-    init {
-        machine.onPressIgnored = { hub.flash() }
-        machine.onTransition = { from, trigger, to -> logger.debug("State $from --$trigger--> $to") }
-    }
+    private fun newMachine() = DictationStateMachine(
+        onPressIgnored = { hub.flash() },
+        onTransition = { from, trigger, to -> logger.debug("State $from --$trigger--> $to") },
+    )
 
     val state: DictationState get() = machine.state
 
@@ -183,9 +184,6 @@ class DictationOrchestrator(
     /** Hold released, or the check mark tapped in hands-free mode: finish and insert. */
     fun release() = events.trySend(ControlEvent.Release)
 
-    /** The shorten button (→|) on the hands-free pill: finish like the check mark, with the cleanup shortening the text. */
-    fun releaseShortened() = events.trySend(ControlEvent.ReleaseShortened)
-
     /** The press was a quick tap: keep dictating with nothing held until [release] or [cancel]. */
     fun enterHandsFree() = events.trySend(ControlEvent.HandsFree)
 
@@ -209,8 +207,8 @@ class DictationOrchestrator(
     fun simulateDictationFromWav(wavPath: String) = events.trySend(ControlEvent.Press(wavPath))
 
     /**
-     * Starts a dictation for another app ([CallerRequest]): hands-free from the start, finished with [release],
-     * [releaseShortened] or [cancel] like the bubble's, its text handed back to the caller instead of typed into a field.
+     * Starts a dictation for another app ([CallerRequest]): hands-free from the start, finished with [release]
+     * or [cancel] like the bubble's, its text handed back to the caller instead of typed into a field.
      * Refused, with [CallerRequest.text] null, while another dictation or a Retry runs.
      */
     fun dictateFor(caller: CallerRequest) = events.trySend(ControlEvent.Press(null, caller))
@@ -221,24 +219,37 @@ class DictationOrchestrator(
      */
     fun finishFor(caller: CallerRequest, discard: Boolean) = events.trySend(ControlEvent.CallerDone(caller, discard))
 
+    // A second microphone session can overlap delivery, but a third may not overtake either.
+    private fun canOverlap(ev: ControlEvent.Press): Boolean {
+        val current = session ?: return false
+        return finishing?.isCompleted != false && ev.wavPath == null && ev.caller == null &&
+            current.caller == null && current.simulatedWavPath == null && current.recordingEnded.isCompleted
+    }
+
     private fun dispatch(ev: ControlEvent) {
         when (ev) {
             is ControlEvent.Press -> synchronized(ownerLock) {
                 if (retrying) {
                     hub.flash() // a Retry is streaming (see retrying)
                     ev.caller?.let(::refuse)
-                } else if (machine.isIdle && session == null) {
+                } else if ((machine.isIdle && session == null) || canOverlap(ev)) {
+                    val overlap = session != null
+                    if (overlap) {
+                        finishing = sessionJob
+                    }
+                    if (sessionJob != null) machine = newMachine()
                     machine.fire(DictationTrigger.Press)
                     // A test recording gets a meter of its own: it is far louder than a voice, and teaching the
                     // microphone's meter its level would leave the bars barely moving in the next dictation.
-                    val s = DictationSession(clock(), ev.wavPath, if (ev.wavPath == null) microphoneLevels else LevelMeter(), ev.caller)
+                    val s = DictationSession(clock(), ev.wavPath, if (ev.wavPath == null) microphoneLevels else LevelMeter(), ev.caller, machine, finishing)
                     s.handsFree = ev.caller != null
-                    val previous = sessionJob
+                    val previous = sessionJob?.takeUnless { it === billingOnly }
+                    billingOnly = null
                     session = s
                     sessionJob = scope.launch {
                         // A new press can arrive while the previous session is still releasing the microphone
                         // and socket. Chain behind it instead of refusing.
-                        if (previous != null && !previous.isCompleted) {
+                        if (!overlap && previous != null && !previous.isCompleted) {
                             withTimeoutOrNull(3_000) { previous.join() }
                         }
 
@@ -250,10 +261,6 @@ class DictationOrchestrator(
                 }
             }
             ControlEvent.Release -> session?.release()
-            ControlEvent.ReleaseShortened -> session?.let { s ->
-                s.shorten = true
-                s.release()
-            }
             ControlEvent.HandsFree -> session?.let { s ->
                 s.handsFree = true
                 hub.update { it.copy(handsFree = true) }
@@ -343,9 +350,10 @@ class DictationOrchestrator(
             record.packageName = s.context.packageName.ifEmpty { null }
             record.appLabel = s.context.appLabel.ifEmpty { null }
             record.windowTitle = s.context.windowTitle.ifEmpty { null }
-            record.url = s.context.url
-            logger.info("Dictation started in ${s.context.packageName} (${s.context.windowTitle}) rule=${s.rule.matchedBy} editable=${s.context.isEditable}/${s.context.editableReason} url=${s.context.urlSource}")
-            publishSession(s, machine.state, if (machine.state == DictationState.Arming) "Listening" else null)
+            record.url = s.context.urlHost
+            record.writingOptions = WritingOptions.from(s.rule).save()
+            logger.info("Dictation started in ${s.context.packageName} rule=${s.rule.matchedBy.substringBefore(':')} editable=${s.context.isEditable}/${s.context.editableReason} url=${s.context.urlSource}")
+            publishSession(s, s.machine.state, if (s.machine.state == DictationState.Arming) "Listening" else null)
 
             // 4. Recording, until the user finishes or discards it, the cap, a microphone fault or the service going away.
             val cap = CompletableDeferred<Unit>()
@@ -368,13 +376,13 @@ class DictationOrchestrator(
                 Outcome.Interrupted -> return saveInterrupted(s, record, capture, sink, s.transcriber)
                 Outcome.Faulted -> return fail(s, record, capture, sink, s.transcriber, s.faulted.await())
                 Outcome.Cap -> {
-                    machine.fire(DictationTrigger.CapReached)
+                    s.machine.fire(DictationTrigger.CapReached)
                     notifier.toast("Dictation limit", "Stopped after ${settings.maxDictationMinutes} minutes.", ToastKind.Info)
                 }
                 else -> Unit
             }
             // Released (or capped before the stream ever connected): the dictation finishes.
-            machine.fire(DictationTrigger.Release)
+            s.machine.fire(DictationTrigger.Release)
 
             // 5. Finalising. The pill and its ✕ go at once: from here the dictation finishes (a discard is only possible
             // while recording). Nothing said after the release is recorded; the stream sends what is left, reconnecting
@@ -394,6 +402,7 @@ class DictationOrchestrator(
             // the Termination summary (the billed length) is still to come. Without a closing turn in time, the whole
             // handshake is waited for as before, so a tail still on its way is not lost.
             val turnsClosed = CompletableDeferred<Unit>()
+            s.mark("drained")
             val handshake = jobs.async { runCatching { t.shutdown(HANDSHAKE_CAP_MS) { turnsClosed.complete(Unit) } } }
             // Not with a backlog: its summary must be read before the transcript can be trusted (see below).
             val early = ended.backlogMs <= BACKLOG_TOLERANCE_MS && select<Boolean> {
@@ -426,7 +435,9 @@ class DictationOrchestrator(
             // Audio sent again after a long outage could not all be kept: words may be missing, so the whole recording
             // is transcribed again instead.
             if (s.lostAudio) return saveForRetry(s, record, capture, sink, t, IOException("The connection was down too long to send the recording again"))
-            if (termination == null && !early) logger.warn("No Termination summary from the streaming session; the transcript may be missing its last words")
+            if (termination == null && !early) {
+                return saveForRetry(s, record, capture, sink, t, IOException("The last words could not be confirmed"))
+            }
             record.durationMs = s.audioDurationMs.toInt()
             val rawText = s.assembler.finalText
             record.rawTranscript = rawText
@@ -437,6 +448,7 @@ class DictationOrchestrator(
             record.audioPath = if (settings.storeAudio) sink.path else null
 
             if (rawText.isBlank()) {
+                logger.info("Empty recording: ${s.audioDurationMs} ms, signal above silence=${s.maxPeak >= 1e-4f}")
                 sink.discard()
                 record.audioPath = null
                 logger.info("Nothing heard (ms since the press: ${s.timings()})")
@@ -444,41 +456,54 @@ class DictationOrchestrator(
                 return
             }
 
-            machine.fire(DictationTrigger.HandshakeComplete)
+            s.machine.fire(DictationTrigger.HandshakeComplete)
 
             // 6. Post-processing.
             publishSession(s, DictationState.PostProcessing, "Cleaning up")
             record.tone = s.tone
             record.level = s.level
-            record.shortened = s.shorten
+            record.shortened = s.rule.concise
             val keyterms = KeytermsSelector.select(settings.dictionary)
-            // Shortening is a cleanup in its own right: at level None it still runs, with the pauses marked as at Medium.
-            val level = if (s.shorten && s.level == CleanupLevel.None) CleanupLevel.Medium else s.level
-            val request = PostProcessRequest(level, s.tone, keyterms, s.context.appName, s.context.url, s.rule.hint, pauseMarkedTranscript = s.assembler.pauseMarkedText, concise = s.shorten)
+            val request = WritingOptions.from(s.rule).request(
+                record, settings, keyterms, s.assembler.pauseMarkedText, record.shortened,
+                confirmed = !s.assembler.hasOpenTurn && s.connections == 1,
+            )
+            s.mark("cleanupStart")
             val result = postProcessor.process(rawText, request)
             s.mark("cleanup")
             reportCleanupProblem(result.configurationProblem, result.applied)
             record.cleanedText = if (result.applied) result.text else ""
             record.llmModel = result.model
             record.failureReason = if (result.applied) null else result.failureReason
-            val badge = if (result.applied || (!PostProcessorRouter.needsLlm(s.level, s.tone) && !s.shorten)) null else "cleanup skipped"
-            machine.fire(DictationTrigger.PostProcessed)
+            val badge = if (result.applied || result.local || result.failureReason == null) null else "cleanup skipped"
+            s.machine.fire(DictationTrigger.PostProcessed)
 
             // 7. Inserting. Re-check the focused field; if focus moved to another field, insert there but keep
             // the tone chosen at the start. If focus went nowhere, the original field is tried.
             publishSession(s, DictationState.Inserting, "Inserting")
+            s.previous?.join()
             val current = if (s.caller != null) s.context else captureWithin(jobs)
-            val target = if (current.isEditable) current else s.context
+            var target = if (session === s && current.isEditable) current else s.context
+            if (session !== s && current.urlHost != null && current.urlHost != s.context.urlHost) {
+                target = target.copy(isEditable = false, editableReason = "style changed")
+            }
             // Tone and cleanup stay as chosen at the start, but how the text goes in depends on where it lands:
             // finishing in Gmail after starting in a plain editor must use Gmail's rule (e.g. Paste). An address that
             // cannot be read now (the bar scrolled away) is no sign of a move.
             val insertMethod = if (target.packageName != s.context.packageName || (target.urlHost != null && target.urlHost != s.context.urlHost)) {
                 logger.info("Focus moved during dictation: ${s.context.packageName} -> ${target.packageName}")
-                insertMethodFor(target, settings)
+                val destination = AppRulesResolver.resolve(target, settings.appRules, settings.defaultTone, settings.defaultCleanupLevel, settings.insertMethod)
+                if (session !== s || destination.tone != s.rule.tone || destination.level != s.rule.level ||
+                    destination.concise != s.rule.concise || WritingOptions.from(destination) != WritingOptions.from(s.rule)
+                ) {
+                    target = target.copy(isEditable = false, editableReason = "style changed")
+                }
+                destination.insertMethod
             } else {
                 s.rule.insertMethod
             }
 
+            s.mark("deliver")
             val insertion = s.caller?.let { handBack(it, result.text) } ?: deliver(result.text, target, insertMethod)
             s.mark("insert")
             record.insertedText = insertion.insertedText ?: result.text
@@ -500,24 +525,41 @@ class DictationOrchestrator(
                 }
             }
 
-            // The summary has long arrived by now (it was on its way during the cleanup); it only sets the cost.
-            if (early) termination = withTimeoutOrNull(TERMINATION_AFTER_TURNS_MS) { handshake.await().getOrNull() }
+            // A local reply can be inserted before the billing summary arrives.
+            if (early && handshake.isCompleted) termination = handshake.await().getOrNull()
             val audioSeconds = termination?.audioDurationSeconds ?: (s.audioDurationMs / 1000.0)
             // After a reconnection the last session's summary covers only its part: the recording's length is the estimate.
-            record.costEstimate = CostEstimator.sttCost(settings.speechModel, if (s.connections > 1) s.audioDurationMs / 1000.0 else billedSeconds(termination, audioSeconds)) +
-                CostEstimator.llmCost(result.model, result.promptTokens, result.completionTokens, result.cacheReadTokens, result.cacheWriteTokens)
+            val cleanupCost = CostEstimator.llmCost(result.model, result.promptTokens, result.completionTokens, result.cacheReadTokens, result.cacheWriteTokens)
+            record.costEstimate = CostEstimator.sttCost(settings.speechModel, if (s.connections > 1) s.audioDurationMs / 1000.0 else billedSeconds(termination, audioSeconds)) + cleanupCost
             record.updatedAt = clock()
-            if (saveRecord(record)) {
+            val saved = saveRecord(record)
+            if (saved) {
                 if (record.audioPath != null) sink.complete() else sink.discard()
             }
             bumpDictionaryUsage(keyterms, rawText)
+            s.mark("ready")
+            val reconcile = early && termination == null
+            synchronized(ownerLock) {
+                if (session === s && reconcile) billingOnly = sessionJob
+                finish(s, trigger, endBadge)
+            }
+            if (reconcile) {
+                try {
+                    val summary = withTimeoutOrNull(TERMINATION_AFTER_TURNS_MS) { handshake.await().getOrNull() }
+                    if (saved && summary != null && record.status != RecordStatus.Failed && s.connections == 1) {
+                        history.updateCost(record.id, CostEstimator.sttCost(settings.speechModel, billedSeconds(summary, audioSeconds)) + cleanupCost)
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    logger.warn("Kept estimated cost after insertion", e)
+                }
+            }
             logger.info("Dictation ${record.status}: ${countWords(record.insertedText)} words, ${"%.1f".format(audioSeconds)}s audio, ${s.connections} connection(s), llm=${result.model ?: "none"} (ms since the press: ${s.timings()})")
-            finish(s, trigger, endBadge)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             // Errors too (an ExceptionInInitializerError once escaped this and lost the dictation): keep what was heard.
-            logger.error("Dictation session crashed in state ${machine.state}", e)
+            logger.error("Dictation session crashed in state ${s.machine.state}", e)
             withContext(NonCancellable) { runCatching { fail(s, record, capture, sink, s.transcriber, e) } }
         } finally {
             jobs.cancel()
@@ -548,7 +590,7 @@ class DictationOrchestrator(
             val fault = CompletableDeferred<Throwable>()
             var segmentStartMs = 0L
             t.onTurn = { turn ->
-                if (s.assembler.ingest(turn)) hub.update { it.copy(liveText = s.assembler.liveText) }
+                if (s.assembler.ingest(turn) && session === s) hub.update { it.copy(liveText = s.assembler.liveText) }
                 // The words a closed turn covers will not be needed again after a reconnection.
                 if (turn.endOfTurn) turn.words?.lastOrNull()?.let { s.confirmUntil(segmentStartMs + it.end.toLong()) }
             }
@@ -584,8 +626,8 @@ class DictationOrchestrator(
             if (s.connections == 1) {
                 s.mark("begin")
                 logger.info("Connect latency ${t.connectLatencyMs ?: -1} ms")
-                if (machine.state == DictationState.Arming) {
-                    machine.fire(DictationTrigger.BeginReceived)
+                if (s.machine.state == DictationState.Arming) {
+                    s.machine.fire(DictationTrigger.BeginReceived)
                     publishSession(s, DictationState.Recording, null)
                 }
             } else {
@@ -593,7 +635,7 @@ class DictationOrchestrator(
             }
             if (s.offline) {
                 s.offline = false
-                hub.update { it.copy(streamOffline = false) }
+                if (session === s) hub.update { it.copy(streamOffline = false) }
             }
             backoff = RECONNECT_FIRST_DELAY_MS
             if (sendAll(s, t, fault)) return StreamEnd.Drained(t, fault, s.audioSentSinceSegmentMs(), s.backlogMs(clock()))
@@ -615,7 +657,7 @@ class DictationOrchestrator(
                 fault.onAwait { null }
                 s.frames.onReceiveCatching { it }
             } ?: return false
-            val frame = next.getOrNull() ?: return true // closed and empty: everything was sent
+            val frame = next.getOrNull() ?: return !fault.isCompleted // closed and empty: everything was sent
             s.keep(frame)
             t.sendAudio(frame.pcm16)
         }
@@ -626,7 +668,7 @@ class DictationOrchestrator(
         if (!s.offline) {
             s.offline = true
             logger.warn("Streaming connection down (${error?.message ?: "unknown"}); still recording, reconnecting")
-            hub.update { it.copy(streamOffline = true) }
+            if (session === s) hub.update { it.copy(streamOffline = true) }
         }
     }
 
@@ -656,7 +698,7 @@ class DictationOrchestrator(
         record.rawTranscript = s.assembler.finalText
         record.tone = s.tone
         record.level = s.level
-        record.shortened = s.shorten
+        record.shortened = s.rule.concise
         record.durationMs = s.audioDurationMs.toInt()
         if (s.connections > 0) record.costEstimate = CostEstimator.sttCost(settings.current.speechModel, s.audioDurationMs / 1000.0)
         record.updatedAt = clock()
@@ -684,7 +726,7 @@ class DictationOrchestrator(
      * app's rule) and outcome toasts as a live dictation. The record itself is not changed.
      */
     suspend fun reinsert(text: String): InsertionResult {
-        if (!machine.isIdle) {
+        if (finishing?.isCompleted == false || !machine.isIdle) {
             notifier.toast("Insert", "Finish the current dictation first.", ToastKind.Warning)
             return InsertionResult(InsertionOutcome.Failed, "A dictation is running")
         }
@@ -714,6 +756,7 @@ class DictationOrchestrator(
         var copiedAfterFailure = false
         val insertion = clipboardGate.withLock {
             val result = when {
+                target.editableReason == "style changed" -> copy(text, "Destination changed. Check the wording before pasting.")
                 !target.isEditable -> copy(text, "No text field has focus, text copied")
                 target.isPassword -> copy(text, "Not typing into a password field, text copied")
                 else -> inserter.insert(text, target, method)
@@ -807,7 +850,7 @@ class DictationOrchestrator(
         record.rawTranscript = s.assembler.finalText
         record.tone = s.tone
         record.level = s.level
-        record.shortened = s.shorten
+        record.shortened = s.rule.concise
         record.durationMs = s.audioDurationMs.toInt()
         record.updatedAt = clock()
         if ((record.audioPath != null || record.rawTranscript.isNotBlank()) && saveRecord(record) && record.audioPath != null) sink?.complete()
@@ -831,7 +874,7 @@ class DictationOrchestrator(
         record.rawTranscript = s.assembler.finalText
         record.tone = s.tone
         record.level = s.level
-        record.shortened = s.shorten
+        record.shortened = s.rule.concise
         record.durationMs = s.audioDurationMs.toInt()
         if (transcriber?.connectLatencyMs != null && record.costEstimate == null) {
             // The streaming session was open and billed; no summary, so the audio sent is the best estimate.
@@ -996,7 +1039,7 @@ class DictationOrchestrator(
                 val busy = synchronized(ownerLock) {
                     when {
                         retrying -> "A retry is already running."
-                        !machine.isIdle || session != null -> "Finish the current dictation first."
+                        finishing?.isCompleted == false || !machine.isIdle || session != null -> "Finish the current dictation first."
                         else -> {
                             retrying = true // until this retry ends; it outlives the History screen
                             reserved = true
@@ -1046,6 +1089,18 @@ class DictationOrchestrator(
     /** How [cancelRetry] ends a Retry: told apart from a cancellation of the Retry's caller, which goes on up. */
     private class RetryStopped : CancellationException("the dictation is being deleted")
 
+    /** Preview a fresh cleanup without replaying audio or modifying the saved record. */
+    suspend fun reclean(record: DictationRecord, concise: Boolean): String? {
+        if (record.rawTranscript.isBlank()) return null
+        val current = settings.current
+        val request = WritingOptions.saved(record).request(
+            record, current, KeytermsSelector.select(current.dictionary), null, concise, force = true,
+        )
+        val result = postProcessor.process(record.rawTranscript, request)
+        reportCleanupProblem(result.configurationProblem, result.applied)
+        return result.text.takeIf { result.applied }
+    }
+
     private suspend fun retryStreaming(record: DictationRecord, audio: String, recordId: Long, automatic: Boolean): RetryResult {
         val settings = settings.current
         val transcript = transcribeWav(audio, RETRY_REPLAY_SPEED, null)
@@ -1066,8 +1121,9 @@ class DictationOrchestrator(
             return RetryResult.GiveUp
         }
 
-        val level = if (record.shortened && record.level == CleanupLevel.None) CleanupLevel.Medium else record.level
-        val request = PostProcessRequest(level, record.tone, KeytermsSelector.select(settings.dictionary), record.appName, record.url, null, pauseMarkedTranscript = transcript.pauseMarkedText, concise = record.shortened)
+        val request = WritingOptions.saved(record).request(
+            record, settings, KeytermsSelector.select(settings.dictionary), transcript.pauseMarkedText, record.shortened,
+        )
         val result = postProcessor.process(transcript.text, request)
         reportCleanupProblem(result.configurationProblem, result.applied)
         // An automatic retry takes over the clipboard only soon after the dictation: later, the user has moved on and
@@ -1166,7 +1222,6 @@ class DictationOrchestrator(
 
         data object Release : ControlEvent
 
-        data object ReleaseShortened : ControlEvent
 
         data object HandsFree : ControlEvent
 
@@ -1178,7 +1233,9 @@ class DictationOrchestrator(
     }
 
     /** Mutable per-dictation state shared between the control loop and the session job. */
-    private class DictationSession(val startedAt: Long, val simulatedWavPath: String?, private val levels: LevelMeter, val caller: CallerRequest? = null) {
+    private class DictationSession(val startedAt: Long, val simulatedWavPath: String?, private val levels: LevelMeter,
+        val caller: CallerRequest?, val machine: DictationStateMachine, val previous: Job?,
+    ) {
         val released = CompletableDeferred<Unit>()
 
         /** Completes with true for a silent cancel (no badge). */
@@ -1204,9 +1261,6 @@ class DictationOrchestrator(
         @Volatile var level: CleanupLevel = CleanupLevel.Light
 
         @Volatile var handsFree = false
-
-        /** Finished with the shorten button. */
-        @Volatile var shorten = false
 
         @Volatile var transcriber: StreamingTranscriber? = null
 

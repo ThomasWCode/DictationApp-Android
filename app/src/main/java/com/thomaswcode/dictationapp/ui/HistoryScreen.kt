@@ -60,6 +60,7 @@ import com.thomaswcode.dictationapp.core.history.DictationRecord
 import com.thomaswcode.dictationapp.core.history.HistoryStats
 import com.thomaswcode.dictationapp.core.history.RecordStatus
 import com.thomaswcode.dictationapp.platform.audio.WavPlayer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -166,6 +167,7 @@ fun HistoryDetailScreen(id: Long, onBack: () -> Unit) {
     var record by remember { mutableStateOf<DictationRecord?>(null) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var preview by remember(id) { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     val player = remember { WavPlayer() }
@@ -239,6 +241,45 @@ fun HistoryDetailScreen(id: Long, onBack: () -> Unit) {
         }
 
         if (status.isNotEmpty()) Hint(status)
+
+        if (r.rawTranscript.isNotBlank()) {
+            SectionHeader("Try another edit")
+            Hint("Send the raw transcript for cleanup. The recording and saved text stay unchanged.")
+            fun reclean(concise: Boolean) {
+                busy = true
+                preview = null
+                status = "Cleaning up…"
+                scope.launch {
+                    try {
+                        preview = graph.orchestrator.reclean(r, concise)
+                        status = if (preview.isNullOrBlank()) "Cleanup failed. Check the cleanup settings and connection." else ""
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        status = "Cleanup failed. Check the cleanup settings and connection."
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
+            Buttons {
+                FilledTonalButton(enabled = !busy, onClick = { reclean(false) }) { Text("Clean again") }
+                OutlinedButton(enabled = !busy, onClick = { reclean(true) }) { Text("Shorten") }
+            }
+            preview?.takeIf { it.isNotBlank() }?.let { result ->
+                Panel {
+                    SelectionContainer {
+                        Text(result, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(16.dp))
+                    }
+                    TextButton(onClick = {
+                        scope.launch {
+                            graph.clipboard.setText(result)
+                            status = "Preview copied."
+                        }
+                    }) { Text("Copy preview") }
+                }
+            }
+        }
 
         SectionHeader("Inserted text")
         Panel {

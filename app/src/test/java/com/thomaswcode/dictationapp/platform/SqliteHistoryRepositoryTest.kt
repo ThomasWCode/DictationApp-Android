@@ -29,6 +29,9 @@ import java.io.File
 class SqliteHistoryRepositoryTest {
     private val repo = SqliteHistoryRepository(ApplicationProvider.getApplicationContext(), "test-history.db")
 
+    @org.junit.After
+    fun close() = repo.close()
+
     private fun record(text: String, createdAt: Long = 1_000, audio: String? = null) = DictationRecord(
         createdAt = createdAt,
         updatedAt = createdAt,
@@ -64,10 +67,14 @@ class SqliteHistoryRepositoryTest {
 
     @Test
     fun theShortenedFlagRoundTrips(): Unit = runBlocking {
-        val id = repo.insert(record("Shortened.").copy(shortened = true))
+        val id = repo.insert(record("Shortened.").copy(shortened = true, writingOptions = "saved hint"))
         assertTrue(repo.get(id)!!.shortened)
         repo.update(repo.get(id)!!.apply { shortened = false })
-        assertFalse(repo.get(id)!!.shortened)
+        repo.updateCost(id, 1.25)
+        val saved = repo.get(id)!!
+        assertEquals("saved hint", saved.writingOptions)
+        assertEquals(1.25, saved.costEstimate!!, 0.0001)
+        assertFalse(saved.shortened)
     }
 
     @Test
@@ -84,7 +91,7 @@ class SqliteHistoryRepositoryTest {
             db.version = 1
         }
 
-        val old = SqliteHistoryRepository(context, "v1-history.db").get(1)!!
+        val old = SqliteHistoryRepository(context, "v1-history.db").use { it.get(1)!! }
         assertEquals("old words", old.rawTranscript)
         assertFalse(old.shortened)
     }

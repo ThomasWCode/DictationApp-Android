@@ -1,5 +1,6 @@
 package com.thomaswcode.dictationapp.core.insertion
 
+import com.thomaswcode.dictationapp.core.cleanup.WritingRules
 import kotlinx.serialization.Serializable
 import java.net.URI
 
@@ -65,7 +66,7 @@ data class InsertionResult(
 
 interface TextInserter {
     /**
-     * Inserts [text] into the focused field (or the field in [target] if focus moved nowhere). On
+     * Inserts [text] into [target] while it still has focus. On
      * [InsertionOutcome.CopiedOnly] the text has been left on the clipboard.
      */
     suspend fun insert(text: String, target: ForegroundContext, method: InsertMethod): InsertionResult
@@ -115,16 +116,22 @@ class InsertionTextFormatter(
     fun resetAll() = synchronized(lock) { lastByField.clear() }
 
     companion object {
+        private val listItem = Regex("""^(?:\d{1,3}[.)]|[-*•])\s+""")
+
         /** Pure core: [previousTail] is the character before the cursor (or the last we inserted), or null. */
         fun apply(text: String, previousTail: String?): String {
             if (text.isEmpty()) return ""
             val prev = if (previousTail.isNullOrEmpty()) '\u0000' else previousTail.last()
+            if (prev != '\u0000' && prev != '\n' && prev != '\r' && listItem.containsMatchIn(text)) return "\n$text"
             var s = text
             val needsSpace = prev != '\u0000' && !prev.isWhitespace() && s[0].isLetterOrDigit() &&
                 prev != '(' && prev != '[' && prev != '"' && prev != '\''
             val afterSentenceEnd = prev == '.' || prev == '!' || prev == '?' || prev == '\n'
             if (afterSentenceEnd && s[0].isLetter() && s[0].isLowerCase()) {
-                s = s[0].uppercaseChar() + s.substring(1)
+                val word = s.takeWhile { it.isLetterOrDigit() || it in "_./@-:" }.trimEnd('.', ':')
+                if (!WritingRules.isAcronym(word) && word.all { it.isLowerCase() }) {
+                    s = s[0].uppercaseChar() + s.substring(1)
+                }
             }
 
             return if (needsSpace) " $s" else s
@@ -133,11 +140,10 @@ class InsertionTextFormatter(
         /**
          * Whether a direct (SET_TEXT) insertion took effect, judged from the field read back afterwards. The field
          * now holding [expected] is success even when that equals [before] (dictating the same words over a
-         * selection of them); otherwise any change counts, since some apps normalise the text they are given.
-         * An unchanged field means the app ignored the action and the text should be pasted instead.
+         * selection of them). Allow an editor to change case, but an unrelated edit proves nothing.
          */
         fun directInsertApplied(before: String, expected: String, after: String?): Boolean =
-            after != null && (after == expected || after != before)
+            after != null && (after == expected || (after != before && after.equals(expected, ignoreCase = true)))
 
         /** A space after the insertion when it would otherwise run into the next word. */
         fun trailingFor(inserted: String, nextChar: Char?): String =

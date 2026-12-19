@@ -8,6 +8,7 @@ import com.thomaswcode.dictationapp.core.insertion.ForegroundContext
 import com.thomaswcode.dictationapp.core.insertion.InsertMethod
 import com.thomaswcode.dictationapp.core.insertion.InsertionOutcome
 import com.thomaswcode.dictationapp.core.insertion.InsertionResult
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -61,12 +62,14 @@ class AccessibilityBridgeTest {
             }
         }
 
-    private fun insert(node: AccessibilityNodeInfo, method: InsertMethod = InsertMethod.Direct): InsertionResult {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun insert(node: AccessibilityNodeInfo, method: InsertMethod = InsertMethod.Direct, expectedMs: Long? = null): InsertionResult {
         lateinit var result: InsertionResult
         runTest {
             val bridge = AccessibilityBridge(clipboard, NoLogger, StandardTestDispatcher(testScheduler))
             val target = ForegroundContext(node.windowId, "com.whatsapp", "WhatsApp", "Chat", null, true, false, "EditText", target = node)
             result = bridge.insert("Hello there.", target, method)
+            expectedMs?.let { assertEquals(it, testScheduler.currentTime) }
         }
 
         return result
@@ -136,11 +139,42 @@ class AccessibilityBridgeTest {
     fun `a field with real text gets the dictation spliced in at its cursor`() {
         val node = field("Hi Sam", cursor = 6).apply { movementGranularities = AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER }
 
-        val result = insert(node)
+        val result = insert(node, expectedMs = 0)
 
         assertEquals(InsertionOutcome.Inserted, result.outcome)
         assertFalse(result.leftOnClipboard)
         assertEquals("Hi Sam Hello there.", node.text.toString())
         assertTrue(clipboard.texts.isEmpty())
+    }
+
+    @Test
+    fun `accepted but not yet readable writes never get a second paste`() {
+        val node = field("Draft", cursor = 5)
+        shadowOf(node).setOnPerformActionListener { action, _ ->
+            performed += action
+            true
+        }
+        val result = insert(node, expectedMs = 80)
+        assertEquals(InsertionOutcome.CopiedOnly, result.outcome)
+        assertEquals(listOf(AccessibilityNodeInfo.ACTION_SET_TEXT), performed)
+        assertEquals(listOf("Hello there."), clipboard.texts.toList())
+    }
+
+    @Test
+    fun `explicitly rejected unchanged writes may paste once`() {
+        val node = field("Draft", cursor = 5)
+        shadowOf(node).setOnPerformActionListener { action, _ ->
+            performed += action
+            action == AccessibilityNodeInfo.ACTION_PASTE
+        }
+        assertEquals(InsertionOutcome.Inserted, insert(node).outcome)
+        assertEquals(listOf(AccessibilityNodeInfo.ACTION_SET_TEXT, AccessibilityNodeInfo.ACTION_PASTE), performed)
+    }
+
+    @Test
+    fun `a stale target cannot receive a write`() {
+        assertEquals(InsertionOutcome.CopiedOnly, insert(field("Draft", focused = false)).outcome)
+        assertEquals(InsertionOutcome.CopiedOnly, insert(field("Draft").apply { packageName = "other.app" }).outcome)
+        assertTrue(performed.isEmpty())
     }
 }

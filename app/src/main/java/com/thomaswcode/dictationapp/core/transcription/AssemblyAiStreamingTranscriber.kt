@@ -36,6 +36,7 @@ class AssemblyAiStreamingTranscriber(
     @Volatile private var endOfTurn: CompletableDeferred<Boolean>? = null
 
     /** Formatted turns were asked for: an unformatted closing turn is followed by its formatted version. */
+    private var manual = false
     @Volatile private var formatTurns = true
 
     @Volatile private var hasOpenTurn = false
@@ -77,6 +78,7 @@ class AssemblyAiStreamingTranscriber(
     override suspend fun connect(options: SessionOptions): BeginMessage {
         val key = keys.assemblyAiKey() ?: throw IllegalStateException("No AssemblyAI API key is configured.")
         formatTurns = options.formatTurns
+        manual = options.manual
         minTurnSilenceMs = (options.minTurnSilenceMs ?: DEFAULT_MIN_TURN_SILENCE_MS).toLong()
         val request = Request.Builder()
             .url(endpoint + options.buildQueryString())
@@ -98,12 +100,11 @@ class AssemblyAiStreamingTranscriber(
     }
 
     override fun sendAudio(pcm16: ByteArray) {
-        val ws = socket ?: return
-        if (!open || pcm16.isEmpty()) return
-        if (ws.send(pcm16.toByteString())) {
+        if (pcm16.isEmpty()) return
+        if (open && socket?.send(pcm16.toByteString()) == true) {
             sentBytes.addAndGet(pcm16.size.toLong())
         } else {
-            logger.debug("Audio frame dropped: socket closing or send queue full")
+            fault(IOException("Audio send rejected by the streaming socket"))
         }
     }
 
@@ -130,8 +131,11 @@ class AssemblyAiStreamingTranscriber(
         try {
             val completed = withTimeoutOrNull(hardCapMs) {
                 // 1. Silence tail so the server's VAD sees the end of speech.
-                val tail = ByteArray(AudioFrame.SAMPLE_RATE * 2 * SILENCE_TAIL_MS / 1000)
-                if (ws.send(tail.toByteString())) sentBytes.addAndGet(tail.size.toLong())
+                if (!manual) {
+                    val tail = ByteArray(AudioFrame.SAMPLE_RATE * 2 * SILENCE_TAIL_MS / 1000)
+                    if (!ws.send(tail.toByteString())) throw IOException("Silence send rejected")
+                    sentBytes.addAndGet(tail.size.toLong())
+                }
 
                 // 2. ForceEndpoint and wait for the closing Turn.
                 // The server handles ForceEndpoint after every frame sent before it, so its end of the turn open now
@@ -143,7 +147,7 @@ class AssemblyAiStreamingTranscriber(
                 forcedAtMs = sentBytes.get() * 1000 / (AudioFrame.SAMPLE_RATE * 2)
                 val eot = CompletableDeferred<Boolean>()
                 endOfTurn = eot
-                ws.send("""{"type":"ForceEndpoint"}""")
+                if (!ws.send("""{"type":"ForceEndpoint"}""")) throw IOException("ForceEndpoint send rejected")
                 val coversAll = withTimeoutOrNull(if (hadOpenTurn) END_OF_TURN_WAIT_OPEN_MS else END_OF_TURN_WAIT_CLOSED_MS) { runCatching { eot.await() }.getOrNull() }
                 if (coversAll == null) {
                     logger.info("No end_of_turn after ForceEndpoint within budget (open turn: $hadOpenTurn)")
@@ -155,7 +159,7 @@ class AssemblyAiStreamingTranscriber(
                 }
 
                 // 3. Terminate and wait for the summary.
-                ws.send("""{"type":"Terminate"}""")
+                if (!ws.send("""{"type":"Terminate"}""")) throw IOException("Terminate send rejected")
                 result = withTimeoutOrNull(TERMINATION_WAIT_MS) { runCatching { termination.await() }.getOrNull() }
                 if (result == null) logger.info("No Termination message within budget")
                 true

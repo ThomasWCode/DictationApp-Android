@@ -67,6 +67,7 @@ Each Windows class became a Kotlin file with the same responsibilities and const
   `DetailGuard` checks units, quantities, dates, negation and list items. It recognises English numbers through billions.
   An explicit correction can replace one word in a repeated dated phrase.
   “The smaller room on Tuesday? Sorry, I mean the larger room on Tuesday” keeps the second choice.
+  A tone edit can retain both phrases. The validator compares the final choice on each side.
   The check preserves later references to the smaller room and checks their order against the dates.
 - **Transcriber** uses an OkHttp WebSocket. Both Agent choices send `assemblyai-stt-3-7-realtime-agent`.
   Manual mode adds `mode=manual` and omits silence thresholds and the silence tail.

@@ -152,6 +152,9 @@ class WritingRulesTest {
         val corrected = "For the meeting, can we use the larger room on Tuesday?" + rest
 
         assertTrue(OutputValidator.validate(raw, corrected).isValid)
+        assertTrue(OutputValidator.validate(raw, raw).isValid)
+        assertTrue(OutputValidator.validate(raw, raw.replace("don't", "do not")).isValid)
+        assertFalse(OutputValidator.validate(raw, raw.replace("larger room on Tuesday.", "smaller room on Tuesday.")).isValid)
         assertFalse(OutputValidator.validate(raw, "For the meeting, can we use the smaller room on Tuesday?" + rest).isValid)
         assertFalse(OutputValidator.validate(raw, corrected.replace("smaller room", "larger room")).isValid)
         assertFalse(OutputValidator.validate(raw, corrected.replace("18 people on Tuesday", "18 people")).isValid)

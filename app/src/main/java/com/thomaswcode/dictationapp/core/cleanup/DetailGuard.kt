@@ -59,7 +59,7 @@ internal object DetailGuard {
         if (revisedTerms.isNotEmpty()) {
             // The retracted word may still be correct for another date. Keep both words in date order.
             fun relevant(word: String) = word in revisedTerms || dateWord.matches(word)
-            if (OutputValidator.words(before).filter(::relevant) != OutputValidator.words(answer).filter(::relevant)) {
+            if (OutputValidator.words(before).filter(::relevant) != OutputValidator.words(after).filter(::relevant)) {
                 return "changed-correction"
             }
         }

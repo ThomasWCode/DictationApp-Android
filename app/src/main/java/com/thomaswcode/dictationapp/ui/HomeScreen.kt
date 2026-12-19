@@ -61,7 +61,7 @@ import java.util.Calendar
 
 data class SetupState(
     val hasAssemblyKey: Boolean = false,
-    val hasAnthropicKey: Boolean = false,
+    val hasCleanupKey: Boolean = false,
     val micGranted: Boolean = false,
     val accessibilityEnabled: Boolean = false,
     val batteryUnrestricted: Boolean = false,
@@ -71,9 +71,9 @@ data class SetupState(
     val ready: Boolean get() = hasAssemblyKey && micGranted && accessibilityEnabled
 }
 
-fun readSetup(context: Context, hasAssemblyKey: Boolean, hasAnthropicKey: Boolean): SetupState = SetupState(
+fun readSetup(context: Context, hasAssemblyKey: Boolean, hasCleanupKey: Boolean): SetupState = SetupState(
     hasAssemblyKey = hasAssemblyKey,
-    hasAnthropicKey = hasAnthropicKey,
+    hasCleanupKey = hasCleanupKey,
     micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
     accessibilityEnabled = DictationAccessibilityService.isEnabled(context),
     batteryUnrestricted = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
@@ -97,7 +97,7 @@ fun HomeScreen(nav: NavHostController, requestMicrophone: () -> Unit, requestNot
     val snoozedUntil by graph.snoozedUntil.collectAsStateWithLifecycle()
     var resumeTick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeTick++ }
-    val setup = remember(resumeTick, settings.hasApiKey, settings.hasAnthropicKey, connected) { readSetup(context, settings.hasApiKey, settings.hasAnthropicKey) }
+    val setup = remember(resumeTick, settings.hasApiKey, settings.hasCleanupKey, connected) { readSetup(context, settings.hasApiKey, settings.hasCleanupKey) }
     var today by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     LaunchedEffect(resumeTick) {
         val start = Calendar.getInstance().apply {
@@ -140,7 +140,7 @@ fun HomeScreen(nav: NavHostController, requestMicrophone: () -> Unit, requestNot
             }
         }
 
-        if (!setup.ready || !setup.hasAnthropicKey || !setup.batteryUnrestricted || !setup.notificationsAllowed) {
+        if (!setup.ready || !setup.hasCleanupKey || !setup.batteryUnrestricted || !setup.notificationsAllowed) {
             SectionHeader("Setup")
             Panel {
                 SetupRow(Icons.Rounded.Key, "AssemblyAI key", "Needed for transcription.", setup.hasAssemblyKey, "Add key") { nav.navigate(Routes.API) }
@@ -161,7 +161,7 @@ fun HomeScreen(nav: NavHostController, requestMicrophone: () -> Unit, requestNot
                     "Allow",
                     onClick = requestNotifications,
                 )
-                SetupRow(Icons.Rounded.AutoFixHigh, "Anthropic key (optional)", "Enables cleanup and tone. Without it the raw transcript is inserted.", setup.hasAnthropicKey, "Add key") { nav.navigate(Routes.API) }
+                SetupRow(Icons.Rounded.AutoFixHigh, "Cleanup key (optional)", "Add an OpenAI or Anthropic key for AI edits. Local formatting works without one.", setup.hasCleanupKey, "Add key") { nav.navigate(Routes.API) }
                 SetupRow(
                     Icons.Rounded.BatteryChargingFull,
                     "Keep running (optional)",

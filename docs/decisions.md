@@ -96,7 +96,7 @@ repositories. The user decided five questions it raised:
 | Service stopped mid-dictation | Switching the accessibility service off (or Android stopping it) while recording keeps the dictation as a Failed "Interrupted" record with its audio and the words heard, with no network call or insertion; after the release the dictation finishes. Supersedes the second Codex review's discard. | A discard is only ever the user's choice (decision 1), and the Windows app keeps a dictation interrupted by quitting the same way. |
 | Crash recovery | Recordings are finished (WAV sizes written) only after their History record is saved; closing without `complete()` leaves sizes of zero. At the next start `InterruptedRecordings` repairs such files and lists them as Failed for Retry; shorter than 300 ms or past retention they are deleted. | A crash, a kill or a flat battery mid-dictation left audio no record referred to, which the orphan sweep deleted. |
 | Retry | Streams at real time, reading the WAV frame by frame; a retry without a Termination summary keeps the earlier words and stays retryable; cost uses the billed session time. | AssemblyAI processes streamed audio at about 1.25x real time at most, so the 4x replay came back cut off. |
-| Cleanup | A reply whose `finish_reason` is not `stop` is never used; only 401 ends the model chain (403 moves on); the record keeps every attempt's reason; a recurring settings problem is toasted once per run. Test keys tries every model of the chain. | As on Windows. |
+| Cleanup | A reply whose `finish_reason` is not `stop` is never used; with one provider, a 401 stopped the remaining attempts and a 403 allowed fallback. The record keeps every attempt's reason; a recurring settings problem is toasted once per run. Key tests covered all eligible models. | As on Windows. |
 | Insertion | A field's whole text is replaced only when it is proven empty: Android's own marker (a TextView offering the rendering-info extra but not the character-location extra) or WhatsApp's chat-box id. A field that only looks like a stand-in (short text, no cursor, no cursor actions) keeps its text; the dictation goes at its end and is also copied, and a toast says so (the bubble cannot show text, so the "also copied" badge only complements the others: "cleanup skipped · also copied" still shows the amber ring). Text equal to the hint counts as the hint only without signs of real text. | The earlier rule (see the on-device findings) took missing accessibility metadata as proof of emptiness, so a Flutter or custom field holding a real draft lost it. |
 | Focus lost before insertion | The field the dictation started in is still used when no field has input focus (an app may drop focus when the keyboard closes), but it is never pasted into once it has lost focus: the text is copied instead. Setting its text directly still works. | Chromium reports a paste into a blurred web field as done although nothing arrives. The fallback stays because native fields take the direct path without focus. |
 | One delivery step | Live dictation and History's Insert share the orchestrator's delivery: the destination app's rule, the password and no-field checks, a clipboard copy after a failed insertion, the outcome toasts, and a lock so clipboard writers take turns. | History's Insert called the bridge directly and gave no outcome. |
@@ -245,11 +245,25 @@ The Windows decisions file ("Eighth round") has the same rows; this records the 
 - **Portability** uses a small JSON profile shared with Windows. Only terms, stars, corrections and rules travel.
   The importer skips incompatible app targets because Android packages and Windows processes use different names.
 
+## Remote cleanup in 0.6.0
+
+- **Provider choice** uses GPT-6 Luna Fast first and Claude Haiku 5.5 second.
+  Each model uses its own provider’s key. A missing key or HTTP 401 leaves the other provider available.
+  Either key is enough for a model edit. Local formatting still runs if both are unavailable.
+- **Routing** reserves `gpt-6-luna` for the fixed OpenAI Responses endpoint.
+  Custom Anthropic endpoints receive only requests for other model IDs.
+  Upgrades preserve custom selections so adding a provider does not silently redirect those requests.
+- **Validation** applies the same checks to both providers before writing rules run.
+  A correction may repeat a date. The check compares the corrected words in date order
+  so the earlier choice can still apply on a different day.
+- **Android keys** are saved through Settings or the debug receiver’s private JSON file.
+  A partial import updates only the keys it supplies. The receiver deletes the file even if parsing fails.
+
 ## Testing notes
 
 - JVM tests: the Windows Core test cases ported (normaliser, lists, validator, prompt, assembler, protocol
   parsing, session options, rules, keyterms, differ, formatter, cost, settings store, WAV I/O and repair, state
-  machine), the LLM client against MockWebServer (fallback chain, 401 stop, cut-off replies, validation,
+  machine), the LLM client against MockWebServer (fallback chain, provider-specific 401 handling, cut-off replies, validation,
   per-attempt and total timeouts), the orchestrator with in-memory fakes (lifecycle, discards, teardown, delivery,
   History Insert, Retry, cost, the bubble's level after a test replay), the level meter (the same bars at any volume,
   still in silence, first second, taps, stray frames, a noisier room), interrupted-recording recovery, the

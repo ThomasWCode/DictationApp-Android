@@ -94,14 +94,14 @@ interface HistoryRepository {
 }
 
 /**
- * Best-effort USD estimate shown in History. Streaming is billed per audio hour; cleanup per token at Anthropic's
- * list prices (prompts under 100K tokens). Unknown models estimate as zero.
+ * Best-effort USD estimate shown in History. Cleanup uses the requested tier's short-context price.
  */
 object CostEstimator {
     private val sttPerHour = mapOf("assemblyai-stt-3-7-realtime-agent" to 0.45, "universal-3-5-pro" to 0.45, "universal-streaming" to 0.15)
 
     // (input, output) USD per 1M tokens.
     private val llmPerMillion = mapOf(
+        "gpt-6-luna" to (0.20 to 1.0),
         "claude-haiku-5-5" to (0.10 to 0.50),
         "claude-sonnet-5-5" to (2.0 to 10.0),
         "claude-opus-5-5" to (4.0 to 20.0),

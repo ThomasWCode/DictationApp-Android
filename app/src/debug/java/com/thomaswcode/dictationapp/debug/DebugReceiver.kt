@@ -10,22 +10,49 @@ import com.thomaswcode.dictationapp.DictationApp
 import com.thomaswcode.dictationapp.core.cleanup.CleanupLevel
 import com.thomaswcode.dictationapp.core.cleanup.PostProcessRequest
 import com.thomaswcode.dictationapp.core.cleanup.Tone
+import com.thomaswcode.dictationapp.core.settings.SecretStore
+import com.thomaswcode.dictationapp.core.settings.SettingsStore
 import com.thomaswcode.dictationapp.platform.access.FieldInspector
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+
+/** Only the app-private file carries credentials. Never pass parser or Keystore errors to the log. */
+internal fun importDebugKeys(file: File, settings: SettingsStore, secrets: SecretStore): Boolean {
+    val parsed = try {
+        Json.parseToJsonElement(file.readText().removePrefix("\uFEFF")).jsonObject
+    } finally {
+        check(file.delete() || !file.exists())
+    }
+    fun encrypted(name: String): String? = (parsed[name] as? JsonPrimitive)
+        ?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }?.let(secrets::protect)
+
+    val assembly = encrypted("assemblyai")
+    val openAi = encrypted("openai")
+    val anthropic = encrypted("anthropic")
+    if (assembly == null && openAi == null && anthropic == null) return false
+    val saved = settings.update { s ->
+        s.copy(
+            apiKeyProtected = assembly ?: s.apiKeyProtected,
+            openAiApiKeyProtected = openAi ?: s.openAiApiKeyProtected,
+            anthropicApiKeyProtected = anthropic ?: s.anthropicApiKeyProtected,
+        )
+    }
+    return (assembly == null || saved.apiKeyProtected == assembly) &&
+        (openAi == null || saved.openAiApiKeyProtected == openAi) &&
+        (anthropic == null || saved.anthropicApiKeyProtected == anthropic)
+}
 
 /**
  * Debug-build test hooks, driven from a computer with adb (see README):
  *
  * - SET_KEYS  --ez file true                        store API keys without typing them on the phone: reads
- *                                                     files/keys.json ({"assemblyai": KEY, "anthropic": KEY}, either
- *                                                     may be missing), encrypts them into the settings and deletes the
+ *                                                     files/keys.json (assemblyai, openai and anthropic are optional
+ *                                                     string fields), encrypts them into the settings and deletes the
  *                                                     file, so a key is never on a command line
  * - SIMULATE  --es path WAV [--ei delay SECONDS]      full dictation with a WAV in place of the microphone,
  *                                                     inserted into whatever field has focus
@@ -52,21 +79,11 @@ class DebugReceiver : BroadcastReceiver() {
         val log = graph.logger
         when (intent.action) {
             ACTION_SET_KEYS -> {
+                if (!intent.getBooleanExtra("file", false)) return log.warn("Debug SET_KEYS needs --ez file true")
                 val keys = File(context.filesDir, "keys.json")
-                val parsed = if (intent.getBooleanExtra("file", false) && keys.exists()) {
-                    runCatching { Json.parseToJsonElement(keys.readText()).jsonObject }.getOrNull().also { keys.delete() }
-                } else {
-                    null
-                }
-                val assembly = parsed?.get("assemblyai")?.jsonPrimitive?.contentOrNull?.trim()
-                val anthropic = parsed?.get("anthropic")?.jsonPrimitive?.contentOrNull?.trim()
-                graph.settings.update { s ->
-                    s.copy(
-                        apiKeyProtected = if (assembly.isNullOrEmpty()) s.apiKeyProtected else graph.secrets.protect(assembly),
-                        anthropicApiKeyProtected = if (anthropic.isNullOrEmpty()) s.anthropicApiKeyProtected else graph.secrets.protect(anthropic),
-                    )
-                }
-                log.info("Debug: keys updated (assemblyai=${!assembly.isNullOrEmpty()}, anthropic=${!anthropic.isNullOrEmpty()})")
+                val saved = runCatching { importDebugKeys(keys, graph.settings, graph.secrets) }.getOrDefault(false)
+                if (saved) log.info("Debug: keys updated")
+                else log.warn(if (keys.exists()) "Debug: could not delete keys.json" else "Debug: key import failed")
             }
             ACTION_SIMULATE -> {
                 val path = intent.getStringExtra("path") ?: return log.warn("Debug SIMULATE needs --es path")

@@ -144,6 +144,27 @@ class WritingRulesTest {
     }
 
     @Test
+    fun datedCorrectionOnlyRetractsTheRepeatedPhrase() {
+        val rest = " We still need the smaller room on Wednesday, though, so please don't cancel that booking." +
+            " There are going to be 18 people on Tuesday and only 6 on Wednesday." +
+            " If the larger room is unavailable on Tuesday, I'd rather move the meeting online than change the date."
+        val raw = "For the meeting, can we use the smaller room on Tuesday? Sorry, I mean the larger room on Tuesday." + rest
+        val corrected = "For the meeting, can we use the larger room on Tuesday?" + rest
+
+        assertTrue(OutputValidator.validate(raw, corrected).isValid)
+        assertTrue(OutputValidator.validate(raw, raw).isValid)
+        assertTrue(OutputValidator.validate(raw, raw.replace("don't", "do not")).isValid)
+        assertFalse(OutputValidator.validate(raw, raw.replace("larger room on Tuesday.", "smaller room on Tuesday.")).isValid)
+        assertFalse(OutputValidator.validate(raw, "For the meeting, can we use the smaller room on Tuesday?" + rest).isValid)
+        assertFalse(OutputValidator.validate(raw, corrected.replace("smaller room", "larger room")).isValid)
+        assertFalse(OutputValidator.validate(raw, corrected.replace("18 people on Tuesday", "18 people")).isValid)
+        assertFalse(OutputValidator.validate(raw, corrected.replace("6 on Wednesday", "8 on Wednesday")).isValid)
+        assertFalse(OutputValidator.validate("Meet on Tuesday. Call on Tuesday.", "Meet on Tuesday. Call.").isValid)
+        assertFalse(OutputValidator.validate("Use the smaller room on Tuesday. Sorry, I mean the later train on Tuesday.",
+            "Use the later train on Tuesday.").isValid)
+    }
+
+    @Test
     fun spokenCorrectionReplacesTheQuantityButAnUnspokenChangeIsRejected() {
         val raw = "By the way, please send the order for 45 boxes. Actually, make that 54 boxes."
         assertFalse(OutputValidator.validate("First, buy milk. Second, buy eggs.", "1. Buy eggs.\n2. Buy milk.").isValid)

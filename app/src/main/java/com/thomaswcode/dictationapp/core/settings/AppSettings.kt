@@ -26,6 +26,9 @@ data class AppSettings(
     /** Anthropic key (cleanup and tone), encrypted with an Android Keystore key. */
     val anthropicApiKeyProtected: String? = null,
 
+    /** OpenAI key, encrypted independently of the Anthropic key. */
+    val openAiApiKeyProtected: String? = null,
+
     val speechModel: String = SPEECH_MODEL_PRO,
 
     /** Preferred input device key (see MicrophoneCapture.deviceKey), or null for the default microphone. */
@@ -34,12 +37,13 @@ data class AppSettings(
     val defaultTone: Tone = Tone.Neutral,
     val defaultCleanupLevel: CleanupLevel = CleanupLevel.Light,
 
-    /** Anthropic API base URL (the Messages API is under it). */
+    /** Anthropic endpoint only. OpenAI uses its own API. */
     val llmBaseUrl: String = DEFAULT_LLM_BASE_URL,
-    val llmModel: String = DEFAULT_LLM_MODEL,
+    // Older settings can omit fields that matched the defaults at the time.
+    val llmModel: String = if (schemaVersion < 4) DEFAULT_FALLBACK_MODEL else DEFAULT_LLM_MODEL,
 
-    /** Tried in order when the primary model fails, is overloaded or is rate-limited. None by default. */
-    val llmFallbackModels: List<String> = emptyList(),
+    /** Tried in order when the primary model is unavailable. */
+    val llmFallbackModels: List<String> = if (schemaVersion < 4) emptyList() else listOf(DEFAULT_FALLBACK_MODEL),
 
     val storeAudio: Boolean = true,
     val historyRetention: RetentionPolicy = RetentionPolicy.Days14,
@@ -83,20 +87,32 @@ data class AppSettings(
 
     val hasAnthropicKey: Boolean get() = !anthropicApiKeyProtected.isNullOrEmpty()
 
+    val hasOpenAiKey: Boolean get() = !openAiApiKeyProtected.isNullOrEmpty()
+
+    val hasCleanupKey: Boolean
+        get() = (listOf(llmModel) + llmFallbackModels).any {
+            it.isNotBlank() && (if (isOpenAiModel(it)) hasOpenAiKey else hasAnthropicKey)
+        }
+
     val maxDictationMs: Long get() = maxDictationMinutes.coerceIn(1, 180) * 60_000L
 
     companion object {
         /**
          * 2: app rules start empty; the rules 0.1.0 seeded are removed on upgrade. 3: cleanup moved from Groq to Anthropic;
          * the Groq endpoint and models are replaced by the defaults (the Groq key is dropped with its field).
+         * Version 4 adds the OpenAI key and upgrades the stock Haiku-only chain.
          */
-        const val CURRENT_SCHEMA = 3
+        const val CURRENT_SCHEMA = 4
         const val SPEECH_MODEL_PRO = "universal-3-5-pro"
         const val SPEECH_MODEL_STANDARD = "universal-streaming"
         const val SPEECH_MODEL_AGENT = "assemblyai-stt-3-7-realtime-agent"
         const val SPEECH_MODEL_AGENT_MANUAL = "$SPEECH_MODEL_AGENT:manual"
         const val DEFAULT_LLM_BASE_URL = "https://api.anthropic.com"
-        const val DEFAULT_LLM_MODEL = "claude-haiku-5-5"
+        const val DEFAULT_LLM_MODEL = "gpt-6-luna"
+        const val DEFAULT_FALLBACK_MODEL = "claude-haiku-5-5"
+
+        fun isOpenAiModel(model: String): Boolean = model.trim().equals(DEFAULT_LLM_MODEL, ignoreCase = true)
+
         const val BUBBLE_BASE_DP = 44
         const val BUBBLE_MIN_PERCENT = 50
         const val BUBBLE_MAX_PERCENT = 160

@@ -105,10 +105,21 @@ class JsonSettingsStore(
         }
 
         if (s.schemaVersion < 3) {
-            // Cleanup moved from Groq to Anthropic: Groq's endpoint and model names mean nothing to the new API.
-            val d = AppSettings()
+            // The old Groq endpoint and model names have no equivalent in the current chain.
+            val d = AppSettings(schemaVersion = 3)
             logger.info("Migrated settings to schema 3: cleanup endpoint and models reset for Anthropic")
             s = s.copy(llmBaseUrl = d.llmBaseUrl, llmModel = d.llmModel, llmFallbackModels = d.llmFallbackModels, schemaVersion = 3)
+        }
+
+        if (s.schemaVersion < 4) {
+            val stock = s.llmBaseUrl.trim().trimEnd('/').equals(AppSettings.DEFAULT_LLM_BASE_URL, ignoreCase = true) &&
+                s.llmModel.trim().equals("claude-haiku-5-5", ignoreCase = true) && s.llmFallbackModels.isEmpty()
+            val defaults = AppSettings()
+            s = if (stock) {
+                s.copy(schemaVersion = 4, llmModel = defaults.llmModel, llmFallbackModels = defaults.llmFallbackModels)
+            } else {
+                s.copy(schemaVersion = 4)
+            }
         }
 
         return s
@@ -138,14 +149,18 @@ interface ApiKeyProvider {
     /** AssemblyAI key for streaming transcription. */
     fun assemblyAiKey(): String?
 
-    /** Anthropic key for cleanup and tone. Null when cleanup is unavailable. */
+    /** Anthropic key for Claude models only. */
     fun llmKey(): String?
+
+    fun openAiKey(): String? = null
 }
 
 class SettingsApiKeyProvider(private val settings: SettingsStore, private val secrets: SecretStore) : ApiKeyProvider {
     override fun assemblyAiKey(): String? = resolve(settings.current.apiKeyProtected)
 
     override fun llmKey(): String? = resolve(settings.current.anthropicApiKeyProtected)
+
+    override fun openAiKey(): String? = resolve(settings.current.openAiApiKeyProtected)
 
     private fun resolve(protectedValue: String?): String? {
         if (protectedValue.isNullOrEmpty()) return null

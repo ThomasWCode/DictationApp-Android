@@ -63,17 +63,24 @@ a dictation already running refuses it with a toast.
 Choose None, Light, Medium or High cleanup and a Neutral, Formal or Casual tone.
 None with Neutral uses local formatting unless you request shortening, another edit or a custom AI hint.
 Fast local cleanup is on by default. It can handle short, simple replies after transcription.
-Formal tone, High cleanup, spoken corrections and complex sentences normally go to Claude.
+Formal tone, High cleanup, spoken corrections and complex sentences normally request a remote edit.
 Transcription still sends audio to AssemblyAI.
 
 Local formatting handles spoken punctuation, “scratch that”, bullets and numbered lists.
 Try “first, prepare the draft, second, check the spelling”. Phrases like “a full stop” stay in the text.
 The formatter protects recognised links, code, quotes and dictionary terms from automatic substitutions.
 
-Claude Haiku 5.5 is the default cleanup model. Each model gets up to four seconds within an eight-second total.
-The app checks for replies, refusals, missing list items, changed quantities, date words and negations.
+Each remote model gets up to four seconds within an eight-second total.
+The default order is GPT-6 Luna Fast (`gpt-6-luna`), then Claude Haiku 5.5 (`claude-haiku-5-5`).
+Either cleanup key works on its own. A missing key or HTTP 401 skips that provider for this request.
+A timeout, unavailable model or rejected edit allows the next model to try.
+
+Only `gpt-6-luna` uses OpenAI. All other model IDs use the Anthropic endpoint you configure.
+Choose the primary model and list fallback IDs in order under Settings › API & models.
+**Test keys** checks the selected models with available keys and reports missing credentials.
+
+The app checks for replies, refusals, missing list items, changed quantities, units, date words and negations.
 These checks can miss errors. If no model produces an acceptable edit, the app uses local formatting.
-**Test keys** tries every configured cleanup model.
 
 App rules match an Android **package name** (wildcards `*` `?`, picked from a list of installed apps) or a
 **website host** read from the address bar of Chrome, Edge, Brave, Vivaldi, Opera, Firefox, Samsung Internet or
@@ -99,7 +106,8 @@ rule for another app.
 
 - **Acronyms** converts “by the way” to “btw”. It defaults to on for Casual in WhatsApp, WhatsApp Business and whatsapp.com.
 - **Short words in Casual** can turn “tomorrow” into “tmrw”. **Omit the final full stop** removes a closing period.
-- **Shorten every dictation** asks Claude to tighten the wording. Shortening also uses lowercase acronyms.
+- **Shorten every dictation** asks the model to tighten the wording.
+  **Acronyms** and **Short words in Casual** still control those substitutions independently.
 - These last three options default to off. Use **Default** to inherit an option.
   **Try a phrase** previews this rule with your defaults. It excludes AI edits and other rules.
 
@@ -117,7 +125,7 @@ Website rules transfer between platforms. Insertion methods are platform-specifi
 
 ## History
 
-Open a saved transcript and choose **Clean again** or **Shorten**. Both request a new Claude edit of the raw text.
+Open a saved transcript and choose **Clean again** or **Shorten**. Both request a new model edit of the raw text.
 They use the saved writing options and current dictionary and global corrections. Audio is unnecessary.
 **Copy preview** leaves the original record unchanged. New records store the website host in the address field.
 
@@ -125,16 +133,38 @@ Search by word prefix. Each record offers playback, Copy, Undo AI edit and Delet
 **Insert** puts DictationApp in the background and checks the focused field as it would for live dictation.
 **Retry** streams saved audio from failed or pending dictations and copies the result.
 An incomplete retry keeps the earlier words. At startup, the app recovers interrupted recordings for Retry.
-The cost estimate can update when the billing summary arrives.
 
 Settings › History & privacy controls **Store audio** and separate text and audio retention periods.
 Choose 24 hours, 14 days or forever. The app checks retention at startup and hourly, including orphaned recordings.
 **Delete all history** removes every dictation, recording and log.
 
+## Privacy and cost
+
+AssemblyAI receives the audio and selected dictionary terms. Replies selected for local cleanup skip the transcript upload.
+While you speak, the app may warm a provider connection without sending the transcript.
+Remote cleanup sends the transcript, selected terms, app name, website host if available and any writing hint.
+If the first edit fails validation or the request times out, another provider may receive the same text.
+The app sends `store: false` with OpenAI requests. Each provider has its own data handling policies.
+Android Keystore protects the saved keys. Keep exported writing profiles private.
+
+History estimates transcription from session duration. It uses $0.45 per hour for Pro and both agent modes,
+and $0.15 per hour for Universal Streaming. A late billing summary can change the estimate after delivery.
+
+The app uses these USD rates per million tokens for accepted cleanup edits.
+
+| Model | Uncached input | Output |
+|---|---|---|
+| GPT-6 Luna Fast | $0.20 | $1.00 |
+| Claude Haiku 5.5 | $0.10 | $0.50 |
+
+History counts cache reads at 10% of the input rate and cache writes at 125%.
+Unrecognised models contribute zero to the estimate. Rejected attempts, key tests and previews can incur separate charges.
+Check provider dashboards for actual charges.
+
 ## Settings
 
-Bubble · Style (default tone and level) · Dictionary · App rules · API & models (Keystore-encrypted AssemblyAI and
-Anthropic keys, Test keys, speech model, cleanup endpoint/model/fallbacks) · Audio (input device: the phone's own
+Bubble · Style (default tone and level) · Dictionary · App rules · API & models (AssemblyAI, OpenAI and
+Anthropic keys, Test keys, speech model, Anthropic endpoint, cleanup model and fallbacks) · Audio (input device: the phone's own
 microphone by default, even while a headset is connected; a chosen wired, USB or Bluetooth headset; a chosen
 Bluetooth headset is switched to its call microphone, with the phone's recording until that is up; a live level
 test that says which microphone is recording) · General (insertion method, dictation limit, language codes, saved

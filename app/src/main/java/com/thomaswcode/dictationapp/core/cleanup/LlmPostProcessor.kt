@@ -48,12 +48,8 @@ object SdkAnthropicClients : AnthropicClients {
 }
 
 /**
- * Anthropic Messages call (Claude Haiku 5.5 by default) through the official SDK, with a per-model fallback chain.
- * Budget: 4 s per attempt, 8 s total. Rate limits (429), overload (529), a model the key may not use (403), unknown
- * models and other failures move to the next model; only a rejected key (401) stops the chain. An answer the model did
- * not finish (stop reason other than "end_turn", for example "max_tokens" or "refusal") is never used: the next model is
- * tried. Any total failure returns the normalised raw transcript so the user always gets their words. Thinking is
- * turned off and effort set low, otherwise the model spends the budget thinking about a transcript it only tidies.
+ * Luna Fast and Anthropic Messages share validation and a 4 s per-model, 8 s total budget.
+ * A missing or rejected key skips only that provider. Total failure returns locally formatted words.
  *
  * The transcript goes in `<transcript>` tags, never as a bare request: a dictated prompt for another AI ("give me a list
  * of...") sent bare reads as a request to this model, which then answered or refused it ("Sorry, I can't help with that")
@@ -66,34 +62,36 @@ class LlmPostProcessor(
     private val logger: Logger,
     private val perAttemptTimeoutMs: Long = PER_ATTEMPT_TIMEOUT_MS,
     private val totalTimeoutMs: Long = TOTAL_TIMEOUT_MS,
+    openAiCalls: Call.Factory = LunaClient.http,
 ) : TextPostProcessor {
+    private val luna = LunaClient(openAiCalls)
     private val clientLock = Any()
     private var cachedClient: Pair<String, AnthropicClientAsync>? = null
 
     /** When a call last went out (System.nanoTime), 0 for never: its connection is still pooled for a while. */
     @Volatile private var lastCallAt = 0L
 
-    /**
-     * Makes the connection to the API ready while the user speaks: a token count (free, no model run) on the client the
-     * cleanup will use, so the call after the release finds the TLS connection open and, the first time, the SDK
-     * loaded (the first call on the phone took 1.6 s against 0.8 s warm). Skipped when a call went out in the last
-     * [WARM_WINDOW_MS] or without a key; failures are ignored.
-     */
+    /** Warm the first available provider while recording, without sending a transcript or generating text. */
     override suspend fun warmUp() {
-        val key = keys.llmKey() ?: return
-        val model = modelChain(null).firstOrNull() ?: return
         val last = lastCallAt
         if (last != 0L && (System.nanoTime() - last) / 1_000_000 < WARM_WINDOW_MS) return
+        val (model, key) = modelChain(null).firstNotNullOfOrNull { model ->
+            keyFor(model)?.let { model to it }
+        } ?: return
         lastCallAt = System.nanoTime()
         try {
             withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-                client(key).messages().countTokens(MessageCountTokensParams.builder().model(model).addUserMessage("warm up").build()).await()
+                if (AppSettings.isOpenAiModel(model)) luna.warmUp(key)
+                else client(key).messages().countTokens(MessageCountTokensParams.builder().model(model).addUserMessage("warm up").build()).await()
             }
         } catch (e: Throwable) {
             if (e is kotlinx.coroutines.CancellationException || e is VirtualMachineError) throw e
-            logger.debug("Warming the cleanup connection failed: ${e.message}")
+            logger.debug("Warming the cleanup connection failed: ${e.javaClass.simpleName}")
         }
     }
+
+    private fun keyFor(model: String): String? =
+        (if (AppSettings.isOpenAiModel(model)) keys.openAiKey() else keys.llmKey())?.takeIf { it.isNotBlank() }
 
     fun modelChain(overrideModel: String?): List<String> {
         val s = settings()
@@ -119,7 +117,7 @@ class LlmPostProcessor(
 
     override suspend fun process(rawTranscript: String, request: PostProcessRequest): PostProcessResult {
         val fallback = WritingRules.format(rawTranscript, request)
-        val key = keys.llmKey() ?: return PostProcessResult(fallback, false, null, "no-llm-key")
+        var rejectedAnthropic = false
         val models = modelChain(request.modelOverride)
         if (models.isEmpty()) {
             return PostProcessResult(fallback, false, null, "no-model")
@@ -144,17 +142,20 @@ class LlmPostProcessor(
         try {
             return withTimeout(totalTimeoutMs) {
                 for (model in models) {
+                    val openAi = AppSettings.isOpenAiModel(model)
+                    if (rejectedAnthropic && !openAi) continue
+                    val key = keyFor(model) ?: continue
                     try {
-                        val message = withTimeoutOrNull(perAttemptTimeoutMs) {
-                            client(key).messages().create(requestParams(model, systemPrompt, input)).await()
+                        val parsed = withTimeoutOrNull(perAttemptTimeoutMs) {
+                            if (openAi) luna.complete(key, systemPrompt, userMessage(input), maxTokensFor(input))
+                            else parse(client(key).messages().create(requestParams(model, systemPrompt, input)).await())
                         }
-                        if (message == null) {
+                        if (parsed == null) {
                             attempts.add("$model:timeout")
                             logger.warn("LLM $model took over $perAttemptTimeoutMs ms")
                             continue
                         }
 
-                        val parsed = parse(message)
                         val stop = parsed.stopReason
                         if (stop != null && stop != StopReason.END_TURN.toString()) {
                             // Cut off ("max_tokens"), refused ("refusal") or otherwise unfinished: the text may be missing
@@ -182,40 +183,33 @@ class LlmPostProcessor(
                         logger.info("LLM cleanup via $model in $elapsed ms (level=${request.level}, tone=${request.tone}, pauses=$pauseMarkers, stop=${stop ?: "none"}, tokens=${parsed.inputTokens}+${parsed.outputTokens}, cache read ${parsed.cacheRead} write ${parsed.cacheWrite})")
                         val text = WritingRules.finish(fallback, validation.text, request)
                         return@withTimeout PostProcessResult(text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem, parsed.cacheRead, parsed.cacheWrite)
+                    } catch (e: LunaHttpError) {
+                        attempts.add("$model:http-${e.code}")
+                        logger.warn("LLM $model returned ${e.code}")
+                        configurationProblem = configurationProblem ?: configurationProblemFor(model, e.code, null)
                     } catch (e: AnthropicServiceException) {
                         val code = e.statusCode()
                         val body = runCatching { e.body().toString() }.getOrNull()
                         attempts.add("$model:http-$code")
-                        logger.warn("LLM $model returned $code: ${truncate(body, 300)}")
+                        logger.warn("LLM $model returned $code")
                         configurationProblem = configurationProblem ?: configurationProblemFor(model, code, body)
-                        if (code == 401) {
-                            // The key itself is rejected: every other model would refuse it too.
-                            return@withTimeout PostProcessResult(fallback, false, null, attempts.joinToString("; "), configurationProblem = configurationProblem)
-                        }
-                        // 403 model not allowed for this key, 429 rate limit, 404 unknown model, 5xx and 529 overload: next model
+                        if (code == 401) rejectedAnthropic = true
                     } catch (e: AnthropicIoException) {
                         attempts.add(if (e.causes().any { it is InterruptedIOException }) "$model:timeout" else "$model:${e.javaClass.simpleName}")
-                        logger.warn("LLM $model failed: ${e.message}")
+                        logger.warn("LLM $model failed: ${e.javaClass.simpleName}")
                     } catch (e: IOException) {
                         attempts.add(if (e is InterruptedIOException) "$model:timeout" else "$model:${e.javaClass.simpleName}")
-                        logger.warn("LLM $model failed: ${e.message}")
-                    } catch (e: IllegalArgumentException) {
-                        attempts.add("$model:${e.javaClass.simpleName}")
-                        logger.warn("LLM $model returned an unexpected shape", e)
-                    } catch (e: IllegalStateException) {
-                        if (e is kotlinx.coroutines.CancellationException) throw e // the total budget ran out (TimeoutCancellationException)
-                        attempts.add("$model:${e.javaClass.simpleName}")
-                        logger.warn("LLM $model returned an unexpected shape", e)
+                        logger.warn("LLM $model failed: ${e.javaClass.simpleName}")
                     } catch (e: Throwable) {
                         // Anything else the SDK throws, Errors included (a class missing after shrinking surfaced as
                         // KotlinReflectionInternalError): the user still gets their words. Not out-of-memory.
                         if (e is kotlinx.coroutines.CancellationException || e is VirtualMachineError) throw e
                         attempts.add("$model:${e.javaClass.simpleName}")
-                        logger.warn("LLM $model failed unexpectedly", e)
+                        logger.warn("LLM $model failed unexpectedly: ${e.javaClass.simpleName}")
                     }
                 }
 
-                PostProcessResult(fallback, false, null, attempts.joinToString("; ").ifEmpty { "unknown" }, configurationProblem = configurationProblem)
+                PostProcessResult(fallback, false, null, attempts.joinToString("; ").ifEmpty { "no-llm-key" }, configurationProblem = configurationProblem)
             }
         } catch (e: TimeoutCancellationException) {
             logger.warn("LLM chain hit the $totalTimeoutMs ms total budget")
@@ -230,6 +224,18 @@ class LlmPostProcessor(
      * would fail is found now rather than mid-dictation.
      */
     suspend fun probe(key: String, model: String, endpoint: String = baseUrl): ProbeResult = try {
+        if (AppSettings.isOpenAiModel(model)) {
+            val reply = withTimeoutOrNull(PROBE_TIMEOUT_MS) { luna.complete(key, "Reply OK", "OK", 16) }
+            if (reply == null) ProbeResult(null, "timed out") else ProbeResult(200, "OK")
+        } else probeClaude(key, model, endpoint)
+    } catch (e: LunaHttpError) {
+        ProbeResult(e.code, if (e.code == 401) "key rejected" else "HTTP ${e.code}")
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        ProbeResult(null, "request failed")
+    }
+
+    private suspend fun probeClaude(key: String, model: String, endpoint: String): ProbeResult = try {
         val params = MessageCreateParams.builder()
             .model(model)
             .maxTokens(16)
@@ -248,17 +254,13 @@ class LlmPostProcessor(
                 404 -> "model not found or retired; pick another"
                 429 -> "rate limited; try again later"
                 529 -> "Anthropic is overloaded; try again later"
-                else -> "HTTP $code ${truncate(runCatching { e.body().toString() }.getOrNull(), 100)}"
+                else -> "HTTP $code"
             },
         )
-    } catch (e: Exception) {
-        if (e is kotlinx.coroutines.CancellationException) throw e
-        ProbeResult(null, e.message ?: e.javaClass.simpleName)
     }
 
     data class ProbeResult(val code: Int?, val text: String)
 
-    private data class ChatResult(val content: String, val inputTokens: Int?, val outputTokens: Int?, val stopReason: String?, val cacheRead: Int = 0, val cacheWrite: Int = 0)
 
     private fun parse(message: Message): ChatResult {
         // Read by type, never by position: a thinking block can come first.
@@ -337,6 +339,8 @@ class LlmPostProcessor(
          * telling the user once even when a fallback model covered for it. Null for passing trouble (429, 529, timeouts, 5xx).
          */
         fun configurationProblemFor(model: String, code: Int, body: String?): String? = when {
+            code == 401 && AppSettings.isOpenAiModel(model) -> "The OpenAI key was rejected. Check it in Settings › API & models."
+            code == 403 && AppSettings.isOpenAiModel(model) -> "The OpenAI key cannot access Luna Fast. Check it in Settings › API & models."
             code == 401 -> "The Anthropic key was rejected. Check it in Settings › API & models."
             code == 403 -> "The Anthropic key may not use $model. Check the key's workspace in the Claude Console or pick another model in Settings › API & models."
             code == 404 -> "$model is not available (unknown or retired). Pick another model in Settings › API & models."
@@ -348,11 +352,6 @@ class LlmPostProcessor(
 
         private fun AnthropicIoException.causes(): Sequence<Throwable> = generateSequence(this as Throwable) { it.cause }
 
-        private fun truncate(s: String?, max: Int): String = when {
-            s == null -> ""
-            s.length <= max -> s
-            else -> s.substring(0, max) + "…"
-        }
     }
 }
 

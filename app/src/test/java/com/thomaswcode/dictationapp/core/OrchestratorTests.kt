@@ -482,10 +482,13 @@ class DictationOrchestratorTest {
     }
 
     private fun dictate(text: String, handsFree: Boolean = false) {
+        val previousStreams = transcribers.size
         orchestrator.press()
         if (handsFree) orchestrator.enterHandsFree()
         waitForArmed()
         capture.emit(1)
+        // The microphone can start while the previous recording is still the last entry.
+        waitFor("new transcriber") { transcribers.size > previousStreams }
         transcriber.completeConnect()
         waitForState(DictationState.Recording)
         capture.emit(2)

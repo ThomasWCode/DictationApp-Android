@@ -4,6 +4,8 @@ Wispr Flow–style dictation for Android, ported from the [Windows DictationApp]
 Tap into any text field and a small floating bubble appears at the edge of the screen, just above the keyboard. Tap
 it or hold it and speak. AssemblyAI transcribes your words. DictationApp cleans up the text and inserts it at the cursor.
 
+## Dictation in 0.6.0
+
 - **The bubble**: a small circle that follows the keyboard, adjustable in size (50–160%) and idle opacity
   (20–100%). There is no full floating window on Android, only the bubble.
   - **Tap** to record hands-free. The pill shows **✕** to discard, a live level meter and **✓** to insert.
@@ -15,13 +17,13 @@ it or hold it and speak. AssemblyAI transcribes your words. DictationApp cleans 
   - Hidden in password, PIN, number and phone fields, and in any app you list.
 - **Speech models** include Universal-3.5 Pro by default, Universal Streaming and Realtime Agent 3.7 with automatic or manual turns.
 - **Writing style** uses your defaults and optional app or website rules. Simple replies can finish locally after transcription.
-  Claude handles more complex edits. Preview local changes before saving a rule.
+  Remote edits default to GPT-6 Luna Fast, then Claude Haiku 5.5. Preview local changes before saving a rule.
 - **Dictionary** lets you save corrections and transfer terms, corrections and rules between Android and Windows.
   Exports are plain text. Keep the JSON file private.
 - **For Decrastination's chat**: its mic asks DictationApp for the words, shown on DictationApp's own pill over the
   chat and handed back to it (see [features](docs/features.md#dictation-for-another-app)).
 - **History**: searchable, with audio playback, Copy, Insert, Retry (failed dictations), Undo AI edit, Delete,
-  retention settings and a cost estimate. In 0.5.0, open a transcript and choose **Clean again** or **Shorten**.
+  retention settings and a cost estimate. Open a transcript and choose **Clean again** or **Shorten**.
   Copy the preview without changing the record or uploading the audio again.
 
 Docs: [features](docs/features.md) · [implementation](docs/implementation.md) · [decisions](docs/decisions.md) ·
@@ -37,7 +39,8 @@ The app is built as a debug APK and is not signed for the Play Store.
    ```
    Copying the APK to the phone and opening it also works (allow "Install unknown apps" for your file manager).
 2. Open **DictationApp**. The Home screen lists what is left to set up:
-   - **AssemblyAI key** (Settings › API & models). **Anthropic key** is optional and enables Claude edits.
+   - **AssemblyAI key** for transcription in Settings › API & models.
+   - **Cleanup key** is optional. Use OpenAI for `gpt-6-luna`, Anthropic for `claude-haiku-5-5`, or both.
    - **Microphone**: tap Allow.
    - **Bubble (accessibility service)**: tap Turn on, choose **DictationApp bubble** and switch it on.
      If the APK was installed from a file (not with adb), Android 13+ blocks this as a *restricted setting*:
@@ -47,6 +50,11 @@ The app is built as a debug APK and is not signed for the Play Store.
 3. Tap the **Try it** field on the Home screen, then tap the bubble and speak.
 
 Android restarts the accessibility service after a reboot on its own, so there is no autostart setting.
+
+Either cleanup key works alone with the default models. A fallback can send the transcript to both providers.
+Without either key the app applies local commands and formatting after transcription.
+Upgrades move the standard Haiku-only configuration to the new default order and preserve custom endpoints and model lists.
+See [privacy and cost](docs/features.md#privacy-and-cost).
 
 ## Build
 
@@ -80,14 +88,40 @@ each with its own regression test, and a deliberate difference is recorded in bo
 
 ## Debug hooks (adb)
 
-The debug build has an adb-only receiver (guarded by the `DUMP` permission, which only the adb shell holds):
+The debug receiver requires the `DUMP` permission. Open the app once before using these hooks.
+To load keys from Windows, set the user environment variables for the providers you want to update.
+All three JSON fields are optional. Missing or blank values leave existing phone keys unchanged.
+
+PowerShell sends the JSON over adb's standard input to the app's private directory.
+The receiver deletes the temporary file and encrypts the supplied values into Settings.
+Check **Test keys** in Settings › API & models afterwards.
 
 ```powershell
 $pkg = "com.thomaswcode.dictationapp"
-# Store keys without typing them on the phone: write them to the app's private files (never on the command line),
-# then the app encrypts them into its settings and deletes the file
-"{`"assemblyai`":`"$env:ASSEMBLYAI_API_KEY`",`"anthropic`":`"$env:ANTHROPIC_API_KEY`"}" | adb shell run-as $pkg sh -c 'cat > files/keys.json'
-adb shell am broadcast -n $pkg/.debug.DebugReceiver -a $pkg.debug.SET_KEYS --ez file true
+$keys = @{
+    assemblyai = [Environment]::GetEnvironmentVariable('ASSEMBLYAI_API_KEY', 'User')
+    openai = [Environment]::GetEnvironmentVariable('DICTATIONAPP_OPENAI_API_KEY', 'User')
+    anthropic = [Environment]::GetEnvironmentVariable('CLAUDE_DICTATIONAPP_API_KEY', 'User')
+}
+if (-not ($keys.Values | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+    throw 'No user API keys found.'
+}
+try {
+    $keys | ConvertTo-Json -Compress | adb shell -T "run-as $pkg sh -c 'umask 077 && cat > files/keys.json'"
+    if ($LASTEXITCODE) { throw 'Could not write the private key file.' }
+    adb shell am broadcast -n "$pkg/.debug.DebugReceiver" -a "$pkg.debug.SET_KEYS" --ez file true
+    if ($LASTEXITCODE) { throw 'Key import failed.' }
+} finally {
+    $keys.Clear()
+    adb shell run-as $pkg rm -f files/keys.json
+    if ($LASTEXITCODE) { Write-Warning 'Check that files/keys.json was removed.' }
+}
+```
+
+Use synthetic content for the other debug hooks. Stream tests and field inspection can log text.
+
+```powershell
+$pkg = "com.thomaswcode.dictationapp"
 # Push a 16-bit WAV the app can read
 adb push sample.wav /sdcard/Android/data/$pkg/files/sample.wav
 # Stream it and log every turn (see Settings › About › Share today's log, or logcat -s DictationApp)

@@ -9,7 +9,7 @@ app/src/main/java/com/thomaswcode/dictationapp/
     Logger.kt
     audio/     AudioFrame, AudioCapture(+Factory), AudioSink(+Factory), WavFileSink, WavData, WavReplayAudioCapture
     cleanup/   CleanupLevel/Tone, SpokenCommandNormaliser, ListFormatter, OutputValidator, PromptBuilder,
-               WritingRules, DetailGuard, TextPostProcessor + Passthrough + Router, LlmPostProcessor (Anthropic SDK)
+               WritingRules, DetailGuard, TextPostProcessor + Passthrough + Router, LlmPostProcessor, LunaClient
     dictionary/ DictionaryTerm, KeytermsSelector, CorrectionDiffer
     history/   DictationRecord, RecordStatus, RetentionPolicy, HistoryRepository, CostEstimator
     insertion/ InsertMethod, ForegroundContext(+Provider), TextInserter, Clipboard, Notifier, InsertionTextFormatter
@@ -43,14 +43,31 @@ Each Windows class became a Kotlin file with the same responsibilities and const
 - **WritingProfile** serialises version 1 JSON with `terms`, `replacements` and `rules`.
   Import reads up to one million characters. It merges terms and corrections without regard to case.
   Matching rules keep their position. Android skips Windows process targets.
-- **WritingRules** handles local formatting and applies substitutions to validated Claude edits.
+- **WritingRules** handles local formatting and applies substitutions to validated model edits.
   Global corrections come first, then package and website corrections. The last matching source wins.
   The router can finish confirmed simple replies locally within 16 words and 120 characters.
-  A reconnect, open turn or marked pause excludes this shortcut. Explicit shortening and re-cleaning request Claude.
-- **LLM client** uses the Anthropic Java SDK with four seconds per model and eight seconds overall.
-  A rejected key stops the chain. Other failures and rejected edits allow fallback.
-  `DetailGuard` checks quantities, date words, negation and list items after accounting for explicit corrections.
-  Exhausting the chain returns locally formatted text.
+  A reconnect, open turn or marked pause excludes this shortcut. Shortening and re-cleaning request remote cleanup.
+  Automatic shortening asks for full words and applies the app’s acronym and clipping preferences locally.
+- `LlmPostProcessor` tries a model override first, then the primary model and ordered fallbacks.
+  It removes duplicate IDs without regard to case. The default chain is `gpt-6-luna`, then `claude-haiku-5-5`.
+  A missing key or HTTP 401 skips only that provider. The next eligible model can still run.
+  Each attempt has four seconds within an eight-second total. Exhausting the chain returns locally formatted text.
+- `LunaClient` posts to the fixed OpenAI Responses endpoint `https://api.openai.com/v1/responses`.
+  It requests `service_tier: "fast"`, `reasoning.effort: "none"` and `store: false`.
+  It accepts completed assistant messages with nonempty `output_text` and rejects incomplete responses and refusals.
+  Responses includes cached reads in the input count. History subtracts them before pricing the two categories separately.
+- The configurable endpoint applies only to Anthropic Messages. Its default is `https://api.anthropic.com`.
+  The app selects the provider key by model ID. Only `gpt-6-luna` uses the OpenAI key.
+  Both providers receive the same instructions and a transcript wrapped in `<transcript>` tags.
+  Warm-up fetches Luna model metadata or requests an Anthropic token count without the transcript.
+  Android uses OkHttp for Luna and the Anthropic Java SDK for Claude.
+- Settings schema 4 upgrades the stock schema 3 configuration from Haiku alone to Luna Fast followed by Haiku.
+  A different primary ID, a custom endpoint or an existing fallback list preserves the previous selection.
+- Both clients use `OutputValidator` for introductions, length and word overlap.
+  `DetailGuard` checks units, quantities, dates, negation and list items. It recognises English numbers through billions.
+  An explicit correction can replace one word in a repeated dated phrase.
+  “The smaller room on Tuesday? Sorry, I mean the larger room on Tuesday” keeps the second choice.
+  The check preserves later references to the smaller room and checks their order against the dates.
 - **Transcriber** uses an OkHttp WebSocket. Both Agent choices send `assemblyai-stt-3-7-realtime-agent`.
   Manual mode adds `mode=manual` and omits silence thresholds and the silence tail.
   Both use `ForceEndpoint` then `Terminate`. Rejected audio sends signal a fault.

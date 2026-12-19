@@ -18,6 +18,7 @@ import com.thomaswcode.dictationapp.core.settings.JsonSettingsStore
 import com.thomaswcode.dictationapp.core.settings.SecretStore
 import com.thomaswcode.dictationapp.core.settings.SettingsApiKeyProvider
 import com.thomaswcode.dictationapp.core.settings.SettingsStore
+import com.thomaswcode.dictationapp.ui.testCleanupKeys
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
@@ -384,18 +385,89 @@ class SettingsStoreTest {
     }
 
     @Test
-    fun schema3MovesCleanupFromGroqToAnthropic() {
+    fun legacyGroqSettingsMoveToTheCurrentCleanupDefaults() {
         val file = File(tmp.root, "settings.json").apply {
             writeText("""{"schemaVersion":2,"groqApiKeyProtected":"old","llmBaseUrl":"https://api.groq.com/openai/v1/","llmModel":"openai/gpt-oss-120b","llmFallbackModels":["qwen/qwen3.8-27b"],"defaultTone":"Formal"}""")
         }
         val s = JsonSettingsStore(file, NoLogger).current
-        assertEquals(3, s.schemaVersion)
+        assertEquals(4, s.schemaVersion)
         assertEquals("https://api.anthropic.com", s.llmBaseUrl)
-        assertEquals("claude-haiku-5-5", s.llmModel)
-        assertEquals(emptyList<String>(), s.llmFallbackModels)
+        assertEquals("gpt-6-luna", s.llmModel)
+        assertEquals(listOf("claude-haiku-5-5"), s.llmFallbackModels)
         assertFalse(s.hasAnthropicKey)
         assertEquals(Tone.Formal, s.defaultTone)
         assertFalse(file.readText().contains("groq"))
+    }
+
+    @Test
+    fun schema4UpgradesOnlyTheStockHaikuChainAndPreservesTheStoredKey() {
+        val file = File(tmp.root, "settings.json").apply {
+            writeText("""{"schemaVersion":3,"anthropicApiKeyProtected":"protected","llmModel":"claude-haiku-5-5","llmFallbackModels":[]}""")
+        }
+        val store = JsonSettingsStore(file, NoLogger)
+        assertEquals(AppSettings(anthropicApiKeyProtected = "protected"), store.current)
+        assertTrue(store.current.hasCleanupKey)
+        assertFalse(store.current.hasOpenAiKey)
+
+        // A deliberate switch back to Haiku in schema 4 must survive the next launch.
+        store.update { it.copy(llmModel = "claude-haiku-5-5", llmFallbackModels = emptyList()) }
+        assertEquals(store.current, JsonSettingsStore(file, NoLogger).current)
+    }
+
+    @Test
+    fun customModelsFallbacksAndEndpointsSurviveSchema4() {
+        val file = File(tmp.root, "settings.json")
+        fun load(json: String): AppSettings {
+            file.writeText(json)
+            val migrated = JsonSettingsStore(file, NoLogger).current
+            assertEquals(4, migrated.schemaVersion)
+            return migrated
+        }
+        val custom = load("""{"schemaVersion":3,"llmModel":"custom-primary"}""")
+        assertEquals("custom-primary", custom.llmModel)
+        assertTrue(custom.llmFallbackModels.isEmpty())
+        val chain = load("""{"schemaVersion":3,"llmFallbackModels":["custom-fallback"]}""")
+        assertEquals("claude-haiku-5-5", chain.llmModel)
+        assertEquals(listOf("custom-fallback"), chain.llmFallbackModels)
+        val proxy = load("""{"schemaVersion":3,"llmBaseUrl":"https://example.invalid"}""")
+        assertEquals("https://example.invalid", proxy.llmBaseUrl)
+        assertEquals("claude-haiku-5-5", proxy.llmModel)
+        assertTrue(proxy.llmFallbackModels.isEmpty())
+    }
+
+    @Test
+    fun cleanupOnlyNeedsOneConfiguredProvider() {
+        val openAi = AppSettings(openAiApiKeyProtected = "protected")
+        assertTrue(openAi.hasCleanupKey)
+        assertTrue(openAi.hasOpenAiKey)
+        assertFalse(openAi.hasAnthropicKey)
+        assertFalse(openAi.copy(llmModel = "claude-haiku-5-5").hasCleanupKey)
+        assertFalse(AppSettings().hasCleanupKey)
+        assertTrue(AppSettings.isOpenAiModel(" GPT-6-LUNA "))
+        assertFalse(AppSettings.isOpenAiModel("gpt-6-luna-other"))
+    }
+
+    @Test
+    fun testKeysRoutesEachModelIndependentlyAndDoesNotExposeErrors() = runBlocking {
+        val models = listOf("gpt-6-luna", "claude-haiku-5-5", " GPT-6-LUNA ", "custom")
+        val calls = mutableListOf<Pair<String, String>>()
+        val results = testCleanupKeys(models, "one", "two") { key, model ->
+            calls += key to model
+            if (key == "one") 401 else 200
+        }
+        assertEquals(listOf("one" to "gpt-6-luna", "two" to "claude-haiku-5-5", "two" to "custom"), calls)
+        assertTrue(results.first().contains("rejected"))
+        assertTrue(results.last().contains("OK"))
+        val failed = testCleanupKeys(models.reversed(), "one", "two") { key, _ ->
+            if (key == "two") error("sensitive error detail") else 200
+        }
+        assertTrue(failed.any { "OpenAI" in it && "OK" in it })
+        assertTrue(failed.none { "sensitive" in it })
+        val skipped = testCleanupKeys(models, "one", "") { key, _ ->
+            assertEquals("one", key)
+            200
+        }
+        assertEquals(2, skipped.count { "no key" in it })
     }
 
     @Test
@@ -450,8 +522,13 @@ class SettingsStoreTest {
         val keys = SettingsApiKeyProvider(store, secrets)
         assertEquals("aai-key", keys.assemblyAiKey())
         assertNull(keys.llmKey())
-        store.update { it.copy(anthropicApiKeyProtected = null) }
+        assertNull(keys.openAiKey())
+        store.update { it.copy(anthropicApiKeyProtected = secrets.protect("claude"), openAiApiKeyProtected = secrets.protect(" luna ")) }
+        assertEquals("luna", keys.openAiKey())
+        assertEquals("claude", keys.llmKey())
+        store.update { it.copy(anthropicApiKeyProtected = null, openAiApiKeyProtected = "garbage") }
         assertNull(keys.llmKey())
+        assertNull(keys.openAiKey())
     }
 }
 

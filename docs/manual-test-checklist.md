@@ -6,8 +6,10 @@ right app, tone and status.
 
 ## Setup
 
-- [ ] Fresh install: Home lists AssemblyAI key, Microphone, Bubble, Messages, Anthropic key, Keep running; until Messages is allowed, no toast appears.
-- [ ] Keys saved in Settings › API & models; "Test keys" reports both OK.
+- [ ] Home lists AssemblyAI key, Microphone, Bubble, Messages, optional cleanup key and Keep running.
+- [ ] On upgrade to 0.6.0, the standard Haiku-only setup becomes `gpt-6-luna` followed by `claude-haiku-5-5`. Custom setups stay intact.
+- [ ] In Settings › API & models, **Test keys** reports each available provider separately. A missing or rejected key leaves the other provider available.
+- [ ] Use the README’s debug import for one key. Check that `files/keys.json` disappears and the other saved keys still work.
 - [ ] Accessibility service switched on (sideloaded APK: App info › ⋮ › Allow restricted settings first).
 - [ ] Home says "Ready" and the "Try it" field shows the bubble when tapped.
 
@@ -41,7 +43,9 @@ right app, tone and status.
 - [ ] Start the second recording in another field. The earlier text must stay out of that field.
 - [ ] With automatic and manual Realtime Agent 3.7, pause mid-sentence. Check the final words and restore the previous model.
 - [ ] Speak "new line", "period", "scratch that", "number one … number two …": applied correctly.
-- [ ] With no Anthropic key, request Formal cleanup. Local formatting applies and the bubble shows an amber ring.
+- [ ] With either cleanup key alone, request Formal cleanup. Check that History shows the available model after an accepted edit.
+- [ ] With neither cleanup key, request Formal cleanup. Local formatting applies and the bubble shows an amber ring.
+- [ ] Dictate “Use the smaller room on Tuesday. Sorry, I mean the larger room on Tuesday. Keep the smaller room on Wednesday.” Check both choices.
 - [ ] With fast cleanup enabled, try a simple Casual reply. Check History for local handling when eligible.
 - [ ] Speak a quantity, a correction, a date and a negation. Check the final meaning and units.
 - [ ] Dictate “first, read the draft, second, check spelling” after existing text. Check the list starts on a new line.
@@ -106,7 +110,7 @@ right app, tone and status.
 - [ ] Import a Windows profile. Check the counts, cancel once, then confirm. Check website rules and skipped process targets.
 - [ ] Open a transcript without audio. Try **Clean again**, **Shorten** and **Copy preview**. Check the record stays unchanged.
 - [ ] Change an app rule after dictating. After a restart, check History edits use the saved rule and current global corrections.
-- [ ] Test keys lists every model of the chain.
+- [ ] **Test keys** checks the draft primary and eligible fallback models in order.
 - [ ] Type "en, de" into Language codes: saved on Done or on leaving the screen, not letter by letter.
 - [ ] Retention 24 hours on audio removes older WAVs (check the record loses Play).
 - [ ] Delete all history empties the list.

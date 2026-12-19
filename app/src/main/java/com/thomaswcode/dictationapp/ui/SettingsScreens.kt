@@ -80,6 +80,7 @@ import com.thomaswcode.dictationapp.core.settings.BubbleSide
 import com.thomaswcode.dictationapp.platform.audio.InputDevices
 import com.thomaswcode.dictationapp.platform.audio.MicrophoneCapture
 import com.thomaswcode.dictationapp.platform.overlay.BubbleView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import okhttp3.Request
 import java.util.Locale
@@ -101,7 +102,12 @@ fun SettingsScreen(nav: NavHostController) {
 
         SectionHeader("Services")
         Panel {
-            NavRow(Icons.Rounded.Key, "API & models", listOf(if (s.hasApiKey) "AssemblyAI key stored" else "No AssemblyAI key", if (s.hasAnthropicKey) "Anthropic key stored" else "no Anthropic key").joinToString(" · ")) { nav.navigate(Routes.API) }
+            val stored = listOfNotNull(
+                "AssemblyAI".takeIf { s.hasApiKey },
+                "OpenAI".takeIf { s.hasOpenAiKey },
+                "Anthropic".takeIf { s.hasAnthropicKey },
+            )
+            NavRow(Icons.Rounded.Key, "API & models", if (stored.isEmpty()) "No keys stored" else "Keys stored for " + stored.joinToString(", ")) { nav.navigate(Routes.API) }
             NavRow(Icons.Rounded.GraphicEq, "Audio", "Microphone and level test") { nav.navigate(Routes.AUDIO) }
             NavRow(Icons.Rounded.Tune, "General", "Insertion, dictation limit (${s.maxDictationMinutes} min), language") { nav.navigate(Routes.GENERAL) }
             NavRow(Icons.Rounded.PrivacyTip, "History & privacy", "Keep text ${s.historyRetention.label.lowercase()}, audio ${s.audioRetention.label.lowercase()}") { nav.navigate(Routes.PRIVACY) }
@@ -390,6 +396,7 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
     val s by graph.settings.flow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var assemblyKey by remember { mutableStateOf("") }
+    var openAiKey by remember { mutableStateOf("") }
     var anthropicKey by remember { mutableStateOf("") }
     var testResult by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
@@ -415,7 +422,23 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
         }
         Hint("Used only for streaming speech-to-text. Stored encrypted with a key held in the Android Keystore.")
 
-        SectionHeader("Anthropic key (cleanup and tone)")
+        SectionHeader("OpenAI key (optional)")
+        Panel {
+            KeyEditor(
+                value = openAiKey,
+                onValue = { openAiKey = it },
+                stored = s.hasOpenAiKey,
+                placeholder = "Paste your OpenAI API key",
+                onSave = {
+                    val protected = graph.secrets.protect(openAiKey.trim())
+                    if (graph.settings.update { it.copy(openAiApiKeyProtected = protected) }.openAiApiKeyProtected == protected) openAiKey = ""
+                },
+                onRemove = { graph.settings.update { it.copy(openAiApiKeyProtected = null) } },
+            )
+        }
+        Hint("Enables GPT-6 Luna Fast for cleanup and tone. The default model is ${AppSettings.DEFAULT_LLM_MODEL}.")
+
+        SectionHeader("Anthropic key (optional)")
         Panel {
             KeyEditor(
                 value = anthropicKey,
@@ -429,7 +452,8 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
                 onRemove = { graph.settings.update { it.copy(anthropicApiKeyProtected = null) } },
             )
         }
-        Hint("From the Claude Console (console.anthropic.com). Cleanup with Claude Haiku 5.5 costs about $0.0001 a dictation. Without a key the raw transcript is inserted.")
+        Hint("Enables Claude. By default, Haiku 5.5 handles cleanup if Luna is unavailable. With neither key, local formatting still works.")
+        Hint("You can test unsaved keys and model choices. Each configured model with a key gets a small request that may be billed.")
 
         Buttons {
             Button(enabled = !testing, onClick = {
@@ -439,6 +463,7 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
                     testResult = testKeys(
                         graph,
                         assemblyKey.trim().ifEmpty { graph.keys.assemblyAiKey().orEmpty() },
+                        openAiKey.trim().ifEmpty { graph.keys.openAiKey().orEmpty() },
                         anthropicKey.trim().ifEmpty { graph.keys.llmKey().orEmpty() },
                         baseUrl,
                         model,
@@ -461,7 +486,7 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
         SectionHeader("Cleanup models")
         Panel {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(baseUrl, { baseUrl = it }, label = { Text("Cleanup endpoint") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(baseUrl, { baseUrl = it }, label = { Text("Anthropic endpoint") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(model, { model = it }, label = { Text("Cleanup model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(fallbacks, { fallbacks = it }, label = { Text("Fallback models (comma-separated)") }, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -476,12 +501,15 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
                     }) { Text("Save") }
                     TextButton(onClick = {
                         val d = AppSettings()
-                        graph.settings.update { it.copy(llmBaseUrl = d.llmBaseUrl, llmModel = d.llmModel, llmFallbackModels = d.llmFallbackModels) }
+                        val saved = graph.settings.update { it.copy(llmBaseUrl = d.llmBaseUrl, llmModel = d.llmModel, llmFallbackModels = d.llmFallbackModels) }
+                        baseUrl = saved.llmBaseUrl
+                        model = saved.llmModel
+                        fallbacks = saved.llmFallbackModels.joinToString(", ")
                     }) { Text("Defaults") }
                 }
             }
         }
-        Hint("Models are tried in order when one fails, is overloaded or is rate-limited. Default: claude-haiku-5-5 with no fallbacks; any Claude model ID works (for example claude-sonnet-5-5). The endpoint is Anthropic's API unless you point it at a proxy.")
+        Hint("Defaults try ${AppSettings.DEFAULT_LLM_MODEL} first, then ${AppSettings.DEFAULT_FALLBACK_MODEL}. Models without a key are skipped. Only ${AppSettings.DEFAULT_LLM_MODEL} uses OpenAI. Other IDs use the Anthropic endpoint.")
     }
 }
 
@@ -504,41 +532,78 @@ private fun KeyEditor(value: String, onValue: (String) -> Unit, stored: Boolean,
     }
 }
 
-/**
- * Mirrors Windows' "Test keys": a streaming token proves the AssemblyAI key, and a tiny message to every model of the
- * chain proves the Anthropic key and each model together, so a fallback that would fail (retired, not allowed for the
- * key) is found now rather than mid-dictation. The endpoint as typed is used, saved or not.
- */
-private suspend fun testKeys(graph: com.thomaswcode.dictationapp.AppGraph, assemblyKey: String, anthropicKey: String, baseUrl: String, model: String, fallbacks: String): String {
-    if (assemblyKey.isEmpty() && anthropicKey.isEmpty()) return "Enter at least one key first."
-    val parts = mutableListOf<String>()
-    try {
-        if (assemblyKey.isEmpty()) {
-            parts += "AssemblyAI: no key (transcription will not work)."
-        } else {
+/** Test unsaved edits as well as stored credentials. A failure at one provider must not skip the others. */
+private suspend fun testKeys(
+    graph: com.thomaswcode.dictationapp.AppGraph,
+    assemblyKey: String,
+    openAiKey: String,
+    anthropicKey: String,
+    baseUrl: String,
+    model: String,
+    fallbacks: String,
+): String {
+    if (assemblyKey.isEmpty() && openAiKey.isEmpty() && anthropicKey.isEmpty()) return "Enter at least one key first."
+    val assembly = if (assemblyKey.isEmpty()) {
+        "AssemblyAI needs a key for transcription."
+    } else {
+        try {
             val req = Request.Builder().url("https://streaming.assemblyai.com/v3/token?expires_in_seconds=60").header("Authorization", assemblyKey).build()
-            graph.http.newCall(req).await().use { parts += if (it.isSuccessful) "AssemblyAI: OK." else "AssemblyAI: rejected (HTTP ${it.code})." }
+            graph.http.newCall(req).await().use { if (it.isSuccessful) "AssemblyAI OK" else "AssemblyAI failed (HTTP ${it.code})" }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "AssemblyAI test failed."
         }
-
-        if (anthropicKey.isEmpty()) {
-            parts += "Anthropic: no key (cleanup falls back to raw text)."
-        } else {
-            val primary = model.trim().ifEmpty { AppSettings.DEFAULT_LLM_MODEL }
-            val chain = (listOf(primary) + fallbacks.split(',').map { it.trim() }.filter { it.isNotEmpty() }).distinctBy { it.lowercase() }
-            val results = mutableListOf<String>()
-            for (m in chain) {
-                val probe = graph.llm.probe(anthropicKey, m, baseUrl)
-                results += if (probe.code == 200) "$m OK" else "$m: ${probe.text}"
-                if (probe.code == 401) break // the key itself is rejected: every other model would say the same
-            }
-
-            parts += "Anthropic: " + results.joinToString("; ") + "."
-        }
-    } catch (e: Exception) {
-        parts += "Test failed: ${e.message}"
     }
+    val primary = model.trim().ifEmpty { AppSettings.DEFAULT_LLM_MODEL }
+    val cleanup = testCleanupKeys(listOf(primary) + fallbacks.split(','), openAiKey, anthropicKey) { key, id ->
+        graph.llm.probe(key, id, baseUrl).code
+    }
+    return (listOf(assembly) + cleanup).joinToString("\n")
+}
 
-    return parts.joinToString(" ")
+/** Show fixed status messages. Provider errors may contain parts of a credential. */
+internal suspend fun testCleanupKeys(
+    models: List<String>,
+    openAiKey: String,
+    anthropicKey: String,
+    probe: suspend (key: String, model: String) -> Int?,
+): List<String> {
+    val results = mutableListOf<String>()
+    val rejected = mutableSetOf<String>()
+    for (model in models.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }) {
+        val openAi = AppSettings.isOpenAiModel(model)
+        val provider = if (openAi) "OpenAI" else "Anthropic"
+        val key = if (openAi) openAiKey else anthropicKey
+        if (provider in rejected) continue
+        if (key.isEmpty()) {
+            results += "$provider has no key. Skipped $model."
+            continue
+        }
+
+        val code = try {
+            probe(key, model)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val status = when (code) {
+            200 -> "OK"
+            401 -> {
+                rejected += provider
+                "key rejected"
+            }
+            403 -> "access denied"
+            404 -> "model unavailable"
+            429 -> "rate limited"
+            529 -> "overloaded"
+            null -> "test failed or timed out"
+            else -> "failed (HTTP $code)"
+        }
+        results += "$provider · $model · $status"
+    }
+    return results
 }
 
 // ---------------------------------------------------------------- General
@@ -648,7 +713,7 @@ fun PrivacySettingsScreen(onBack: () -> Unit) {
                 OutlinedButton(onClick = { confirm = true }) { Text("Delete all history…", color = Palette.Recording) }
             }
         }
-        Hint("Nothing leaves your phone except the audio sent to AssemblyAI for transcription and the transcript sent to the cleanup service. API keys are encrypted with the Android Keystore.")
+        Hint("AssemblyAI receives audio and dictionary terms. AI edits send text, selected terms and app context to the configured provider. A fallback can send them to a second provider. API keys are encrypted with the Android Keystore.")
     }
 
     if (confirm) {
@@ -685,7 +750,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 Text("Version ${BuildConfig.VERSION_NAME} (${if (BuildConfig.DEBUG) "debug build" else "release build"})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Wispr Flow–style dictation on AssemblyAI streaming with Claude cleanup, ported from the Windows app. Settings and history live in the app's private storage.",
+                    "Wispr Flow–style dictation on AssemblyAI streaming with optional OpenAI and Anthropic cleanup, ported from the Windows app. Settings and history live in the app's private storage.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

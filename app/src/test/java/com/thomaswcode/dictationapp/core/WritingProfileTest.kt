@@ -55,6 +55,7 @@ class WritingProfileTest {
             appRules = listOf(AppRule(packageGlob = "app.*", label = "Example", fast = false, insertMethod = InsertMethod.Paste)),
             replacements = "widgets => Widgets",
             apiKeyProtected = "fake-protected-value", anthropicApiKeyProtected = "second-protected-value",
+            openAiApiKeyProtected = "third-protected-value",
         )
         val text = WritingProfile.encode(settings)
         for (field in listOf("protected", "useCount", "addedAt", "llmBaseUrl", "speechModel")) {
@@ -67,6 +68,7 @@ class WritingProfileTest {
         assertEquals(0, copy.dictionary.single().useCount)
         assertFalse(copy.hasApiKey)
         assertFalse(copy.hasAnthropicKey)
+        assertFalse(copy.hasOpenAiKey)
     }
 
     @Test

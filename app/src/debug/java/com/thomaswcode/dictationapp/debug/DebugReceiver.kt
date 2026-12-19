@@ -59,7 +59,7 @@ internal fun importDebugKeys(file: File, settings: SettingsStore, secrets: Secre
  * - STREAM_TEST --es path WAV                         stream a WAV and log every turn and the final text
  * - FAULT_STREAM [--ei seconds 10]                  drop the current dictation's connection as a network fault would,
  *                                                     and refuse new ones for that long (the recording goes on)
- * - CLEANUP_TEST --es text TEXT [--es level Medium]  run one real cleanup call and log its model, outcome and time
+ * - CLEANUP_TEST --es text TEXT [--es level Medium]  run a cleanup call, or test the router with --ez fast true
  *                                                     (the cleaned text to logcat only)
  * - DUMP_FOCUS [--es clickId VIEW_ID] [--ez clear true] [--es click TEXT] [--ez text true] [--eia probe 1,21]
  *                                                     log the focused field's properties to logcat (its text
@@ -129,7 +129,9 @@ class DebugReceiver : BroadcastReceiver() {
                 graph.scope.launch {
                     try {
                         val started = System.nanoTime()
-                        val result = graph.llm.process(text, PostProcessRequest(level, Tone.Neutral, emptyList(), "Claude", null, null))
+                        val fast = intent.getBooleanExtra("fast", false)
+                        val request = PostProcessRequest(level, Tone.Neutral, emptyList(), "Claude", null, null, fast = fast)
+                        val result = if (fast) graph.cleanup.process(text, request) else graph.llm.process(text, request)
                         log.info("Debug cleanup test: applied=${result.applied} model=${result.model} reason=${result.failureReason} in ${(System.nanoTime() - started) / 1_000_000} ms, ${result.text.length} chars")
                         Log.i(TAG, "Debug cleanup test text: ${result.text}")
                     } catch (e: Exception) {

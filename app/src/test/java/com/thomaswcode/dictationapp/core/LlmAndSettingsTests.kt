@@ -18,6 +18,7 @@ import com.thomaswcode.dictationapp.core.settings.JsonSettingsStore
 import com.thomaswcode.dictationapp.core.settings.SecretStore
 import com.thomaswcode.dictationapp.core.settings.SettingsApiKeyProvider
 import com.thomaswcode.dictationapp.core.settings.SettingsStore
+import com.thomaswcode.dictationapp.core.transcription.SessionOptions
 import com.thomaswcode.dictationapp.ui.testCleanupKeys
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -390,7 +391,7 @@ class SettingsStoreTest {
             writeText("""{"schemaVersion":2,"groqApiKeyProtected":"old","llmBaseUrl":"https://api.groq.com/openai/v1/","llmModel":"openai/gpt-oss-120b","llmFallbackModels":["qwen/qwen3.8-27b"],"defaultTone":"Formal"}""")
         }
         val s = JsonSettingsStore(file, NoLogger).current
-        assertEquals(4, s.schemaVersion)
+        assertEquals(AppSettings.CURRENT_SCHEMA, s.schemaVersion)
         assertEquals("https://api.anthropic.com", s.llmBaseUrl)
         assertEquals("gpt-6-luna", s.llmModel)
         assertEquals(listOf("claude-haiku-5-5"), s.llmFallbackModels)
@@ -420,7 +421,7 @@ class SettingsStoreTest {
         fun load(json: String): AppSettings {
             file.writeText(json)
             val migrated = JsonSettingsStore(file, NoLogger).current
-            assertEquals(4, migrated.schemaVersion)
+            assertEquals(AppSettings.CURRENT_SCHEMA, migrated.schemaVersion)
             return migrated
         }
         val custom = load("""{"schemaVersion":3,"llmModel":"custom-primary"}""")
@@ -433,6 +434,32 @@ class SettingsStoreTest {
         assertEquals("https://example.invalid", proxy.llmBaseUrl)
         assertEquals("claude-haiku-5-5", proxy.llmModel)
         assertTrue(proxy.llmFallbackModels.isEmpty())
+    }
+
+    @Test
+    fun newSettingsAndSessionsUseManualTurns() {
+        val store = JsonSettingsStore(File(tmp.root, "settings.json"), NoLogger)
+        assertEquals(AppSettings.SPEECH_MODEL_AGENT_MANUAL, store.current.speechModel)
+        assertTrue(SessionOptions().manual)
+    }
+
+    @Test
+    fun schema5MovesOnlyTheOldStockSpeechModelAndRunsOnce() {
+        val file = File(tmp.root, "settings.json")
+        val models = listOf(AppSettings.SPEECH_MODEL_PRO, AppSettings.SPEECH_MODEL_STANDARD,
+            AppSettings.SPEECH_MODEL_AGENT, AppSettings.SPEECH_MODEL_AGENT_MANUAL, "custom")
+        for (model in models) {
+            file.writeText("""{"schemaVersion":4,"speechModel":"$model","llmModel":"custom","llmFallbackModels":[]}""")
+            val store = JsonSettingsStore(file, NoLogger)
+            val expected = if (model == AppSettings.SPEECH_MODEL_PRO) AppSettings.SPEECH_MODEL_AGENT_MANUAL else model
+            assertEquals(5, store.current.schemaVersion)
+            assertEquals(expected, store.current.speechModel)
+            assertEquals("custom", store.current.llmModel)
+            assertTrue(store.current.llmFallbackModels.isEmpty())
+            assertTrue(file.readText().contains("\"schemaVersion\": 5"))
+            store.update { it.copy(speechModel = AppSettings.SPEECH_MODEL_PRO) }
+            assertEquals(AppSettings.SPEECH_MODEL_PRO, JsonSettingsStore(file, NoLogger).current.speechModel)
+        }
     }
 
     @Test

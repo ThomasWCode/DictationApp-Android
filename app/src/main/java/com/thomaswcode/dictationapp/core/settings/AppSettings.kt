@@ -29,7 +29,7 @@ data class AppSettings(
     /** OpenAI key, encrypted independently of the Anthropic key. */
     val openAiApiKeyProtected: String? = null,
 
-    val speechModel: String = SPEECH_MODEL_PRO,
+    val speechModel: String = SPEECH_MODEL_AGENT_MANUAL,
 
     /** Preferred input device key (see MicrophoneCapture.deviceKey), or null for the default microphone. */
     val microphoneDevice: String? = null,
@@ -101,8 +101,9 @@ data class AppSettings(
          * 2: app rules start empty; the rules 0.1.0 seeded are removed on upgrade. 3: cleanup moved from Groq to Anthropic;
          * the Groq endpoint and models are replaced by the defaults (the Groq key is dropped with its field).
          * Version 4 adds the OpenAI key and upgrades the stock Haiku-only chain.
+         * Version 5 switches the previous stock speech model to manual turns.
          */
-        const val CURRENT_SCHEMA = 4
+        const val CURRENT_SCHEMA = 5
         const val SPEECH_MODEL_PRO = "universal-3-5-pro"
         const val SPEECH_MODEL_STANDARD = "universal-streaming"
         const val SPEECH_MODEL_AGENT = "assemblyai-stt-3-7-realtime-agent"

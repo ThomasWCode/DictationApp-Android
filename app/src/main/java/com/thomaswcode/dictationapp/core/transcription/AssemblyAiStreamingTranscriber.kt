@@ -140,10 +140,10 @@ class AssemblyAiStreamingTranscriber(
                 // 2. ForceEndpoint and wait for the closing Turn.
                 // The server handles ForceEndpoint after every frame sent before it, so its end of the turn open now
                 // covers all the speech; an earlier turn's end (its formatted copy, late) is not waited for. The caller is
-                // told the turns are closed only for an end of turn that must be that reply (see dispatch). With no turn open
-                // the client cannot tell a finished transcript from a server still catching up: it waits for the summary.
+                // told the turns are closed only for an end of turn that must be that reply (see dispatch). In manual
+                // mode the first words can arrive after release. Never accept a duplicate of a closed turn as the reply.
                 val hadOpenTurn = hasOpenTurn
-                closingTurnFrom = if (hadOpenTurn) lastTurnOrder else Int.MIN_VALUE
+                closingTurnFrom = if (hadOpenTurn) lastTurnOrder else if (manual) lastTurnOrder + 1 else Int.MIN_VALUE
                 forcedAtMs = sentBytes.get() * 1000 / (AudioFrame.SAMPLE_RATE * 2)
                 val eot = CompletableDeferred<Boolean>()
                 endOfTurn = eot
@@ -151,16 +151,22 @@ class AssemblyAiStreamingTranscriber(
                 val coversAll = withTimeoutOrNull(if (hadOpenTurn) END_OF_TURN_WAIT_OPEN_MS else END_OF_TURN_WAIT_CLOSED_MS) { runCatching { eot.await() }.getOrNull() }
                 if (coversAll == null) {
                     logger.info("No end_of_turn after ForceEndpoint within budget (open turn: $hadOpenTurn)")
-                } else if (hadOpenTurn && coversAll) {
+                } else if ((hadOpenTurn || manual) && coversAll) {
                     // The closing turn is in: the transcript is whole, and the caller need not wait for the summary.
                     onTurnsClosed?.invoke()
+                    logger.debug("Confirmed final turn after ${(System.nanoTime() - started) / 1_000_000} ms (manual=$manual)")
                 } else if (hadOpenTurn) {
                     logger.info("The end of turn may not cover the last audio: waiting for the summary")
                 }
 
                 // 3. Terminate and wait for the summary.
                 if (!ws.send("""{"type":"Terminate"}""")) throw IOException("Terminate send rejected")
-                result = withTimeoutOrNull(TERMINATION_WAIT_MS) { runCatching { termination.await() }.getOrNull() }
+                // File replays require a summary. Give them the remainder of the hard cap when the agent is slow.
+                result = if (onTurnsClosed == null) {
+                    runCatching { termination.await() }.getOrNull()
+                } else {
+                    withTimeoutOrNull(TERMINATION_WAIT_MS) { runCatching { termination.await() }.getOrNull() }
+                }
                 if (result == null) logger.info("No Termination message within budget")
                 true
             }
@@ -216,11 +222,11 @@ class AssemblyAiStreamingTranscriber(
                 // formatted turns, the closing turn counts in its formatted form, which follows the unformatted one.
                 onTurn?.invoke(msg)
                 if (msg.endOfTurn && (msg.turnIsFormatted || !formatTurns) && msg.turnOrder >= closingTurnFrom) {
-                    // The server ends a turn by itself only after min_turn_silence without speech, so an end whose last
-                    // word is closer than that to the end of the audio is its reply to ForceEndpoint, which comes after
-                    // all the audio. Only then, and only for the latest turn, is the transcript known to be whole.
+                    // Only automatic mode uses min_turn_silence. Manual turns can end on their own at the
+                    // server's silence safety timeout, so an older final still needs confirmation.
                     val lastWordEnd = msg.words?.lastOrNull()?.end?.toLong()
-                    endOfTurn?.complete(latest && lastWordEnd != null && forcedAtMs - lastWordEnd < minTurnSilenceMs)
+                    val window = if (manual) MANUAL_FINAL_WINDOW_MS else minTurnSilenceMs
+                    endOfTurn?.complete(latest && lastWordEnd != null && lastWordEnd in 1..forcedAtMs && forcedAtMs - lastWordEnd < window)
                 }
             }
             is TerminationMessage -> {
@@ -282,6 +288,8 @@ class AssemblyAiStreamingTranscriber(
 
         /** The server's min_turn_silence when a session does not set one (the smallest, so the strictest bound). */
         private const val DEFAULT_MIN_TURN_SILENCE_MS = 100
+        // Allow a second of margin for word timing before the 10 s manual safety timeout.
+        private const val MANUAL_FINAL_WINDOW_MS = 9_000L
         private const val END_OF_TURN_WAIT_OPEN_MS = 1_500L
         private const val END_OF_TURN_WAIT_CLOSED_MS = 400L
         private const val TERMINATION_WAIT_MS = 1_000L

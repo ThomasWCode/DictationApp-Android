@@ -69,10 +69,27 @@ Each Windows class became a Kotlin file with the same responsibilities and const
   “The smaller room on Tuesday? Sorry, I mean the larger room on Tuesday” keeps the second choice.
   A tone edit can retain both phrases. The validator compares the final choice on each side.
   The check preserves later references to the smaller room and checks their order against the dates.
+- Settings schema 5 changes every saved `universal-3-5-pro` selection to Realtime Agent 3.7 manual once.
+  Both new settings and new sessions default to manual. Other model choices survive migration.
 - **Transcriber** uses an OkHttp WebSocket. Both Agent choices send `assemblyai-stt-3-7-realtime-agent`.
   Manual mode adds `mode=manual` and omits silence thresholds and the silence tail.
   Both use `ForceEndpoint` then `Terminate`. Rejected audio sends signal a fault.
-  Without a confirmed closing turn or termination summary the recording goes to Retry.
+- In manual mode the latest formatted final turn can start cleanup before the billing summary.
+  It must answer `ForceEndpoint`. A prior partial transcript is optional. A duplicate closed turn does not qualify.
+  Its last word needs a positive end timestamp within the audio sent before `ForceEndpoint`.
+  The gap must be under nine seconds. This leaves one second of margin before the ten-second safety timeout.
+  An uncertain turn or an audio backlog over 1.5 seconds makes the app wait for the summary.
+  An unconfirmed ending goes to Retry.
+  WAV replays can use the remaining 2.5 s shutdown budget for a late summary. Live dictation gives billing up to 1 s.
+- `KeytermsSelector` ranks starred terms first. Within each group direct matches outrank filenames in technical contexts.
+  Usage count, last use and addition time break ties. Only existing terms enter the selection.
+  The app checks the selection once both the foreground lookup and stream connection finish.
+  It updates the stream if the terms or their order changed. Ranking uses the app, title and host locally.
+  Cleanup also ranks terms against the transcript.
+- `TechnicalVocabulary` matches saved filenames across word boundaries, hyphens and spoken dots.
+  It keeps the dot count and extension, skips ambiguous matches and recognises Wispr Flow, `pnpm build` and `pnpm dev`.
+- `DetailGuard` recognises a corrected quantity across a dash or sentence break. Signs and decimals remain significant.
+  `ListFormatter` joins a split count at the start of a bullet. A matching count alone cannot confirm the item survived.
 - **Orchestrator**: a single-reader `Channel` of control events (Press, Release, HandsFree, Cancel, Interrupt);
   each session runs as a coroutine that `select`s on connect / release / cancel / fault / interrupt / cap, exactly
   like the Windows `Task.WhenAny`, and re-checks the discard after each select so it wins a tie with the release.

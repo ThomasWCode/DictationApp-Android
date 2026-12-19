@@ -42,7 +42,7 @@ object OutputValidator {
             return ValidationResult(false, "", "empty")
         }
 
-        val text = strip(modelOutput)
+        val text = ListFormatter.joinBulletQuantities(strip(modelOutput))
         if (text.isEmpty()) {
             return ValidationResult(false, text, "empty")
         }

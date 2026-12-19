@@ -9,7 +9,7 @@ import java.util.Locale
 
 /** Query-string parameters for one streaming session. Immutable; built per dictation. */
 data class SessionOptions(
-    val speechModel: String = "universal-3-5-pro",
+    val speechModel: String = AppSettings.SPEECH_MODEL_AGENT_MANUAL,
     val sampleRate: Int = 16_000,
     val encoding: String = "pcm_s16le",
     /** Free-text context (Pro only), at most 1750 characters. */

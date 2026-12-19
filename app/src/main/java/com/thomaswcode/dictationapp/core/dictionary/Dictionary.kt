@@ -19,20 +19,28 @@ data class DictionaryTerm(
 
 /**
  * Pure. AssemblyAI accepts at most 100 keyterms of at most 50 characters. When the dictionary is larger,
- * starred terms win, then most-used, then most recently used, then most recently added.
+ * starred terms win, then context matches, usage, recency and addition time.
  */
 object KeytermsSelector {
     const val MAX_TERMS = 100
 
-    fun select(terms: Iterable<DictionaryTerm>, maxTerms: Int = MAX_TERMS, maxLength: Int = DictionaryTerm.MAX_LENGTH): List<String> {
+    fun select(
+        terms: Iterable<DictionaryTerm>,
+        maxTerms: Int = MAX_TERMS,
+        maxLength: Int = DictionaryTerm.MAX_LENGTH,
+        context: String? = null,
+    ): List<String> {
+        val rank = TechnicalVocabulary.ranker(context)
         val seen = HashSet<String>()
         return terms
             .filter { it.term.isNotBlank() }
             .map { it to it.term.trim() }
             .filter { it.second.length <= maxLength }
             .filter { seen.add(it.second.lowercase()) }
+            .map { Triple(it.first, it.second, rank(it.second)) }
             .sortedWith(
-                compareByDescending<Pair<DictionaryTerm, String>> { it.first.starred }
+                compareByDescending<Triple<DictionaryTerm, String, Int>> { it.first.starred }
+                    .thenByDescending { it.third }
                     .thenByDescending { it.first.useCount }
                     .thenByDescending { it.first.lastUsedAt ?: Long.MIN_VALUE }
                     .thenByDescending { it.first.addedAt },

@@ -28,8 +28,11 @@ The microphone starts when the press is confirmed. Audio buffers until AssemblyA
 Release stops capture even if the connection is still opening. The time limit defaults to 20 minutes.
 You can choose 1–180 minutes.
 
-Settings › API & models offers Universal-3.5 Pro by default, Universal Streaming and two Realtime Agent 3.7 modes.
-Automatic mode detects turns during speech. Manual mode requests the end of the turn when you finish.
+Settings › API & models defaults to **Realtime Agent 3.7 · manual**. Finishing a recording ends the turn.
+Version 0.7.0 switches every existing Universal-3.5 Pro selection once, including deliberate choices.
+You can switch back to Pro. Universal Streaming and both Agent modes keep their saved selections.
+Manual mode skips the extra silence at the end. A confirmed final turn lets cleanup begin before the session summary.
+If the ending is uncertain or too much audio is waiting, the app waits for that summary.
 If the app cannot confirm the end of the transcript, it saves the recording for Retry.
 
 ## Where the text goes
@@ -63,12 +66,18 @@ a dictation already running refuses it with a toast.
 Choose None, Light, Medium or High cleanup and a Neutral, Formal or Casual tone.
 None with Neutral uses local formatting unless you request shortening, another edit or a custom AI hint.
 Fast local cleanup is on by default. It can handle short, simple replies after transcription.
+A spoken bullet list with a count and one word per item can also finish locally.
+It can include a short heading such as “Packing list”.
 Formal tone, High cleanup, spoken corrections and complex sentences normally request a remote edit.
 Transcription still sends audio to AssemblyAI.
 
 Local formatting handles spoken punctuation, “scratch that”, bullets and numbered lists.
 Try “first, prepare the draft, second, check the spelling”. Phrases like “a full stop” stay in the text.
 The formatter protects recognised links, code, quotes and dictionary terms from automatic substitutions.
+
+At the start of a bullet, `- 2. Cables.` becomes `- 2 cables`. Decimal quantities and numbered lists keep their meaning.
+The validator treats “45 boxes— no, 54 boxes” and “45 boxes. No. 54 boxes” as corrections to 54 boxes.
+It checks that a later “do not” survives. If the model edit fails, local formatting may retain both counts.
 
 Each remote model gets up to four seconds within an eight-second total.
 The default order is GPT-6 Luna Fast (`gpt-6-luna`), then Claude Haiku 5.5 (`claude-haiku-5-5`).
@@ -113,7 +122,17 @@ rule for another app.
 
 ### Dictionary and transfer
 
-Up to 100 terms are selected, starred first. **Correct last dictation** suggests terms from your edits.
+The app selects up to 100 saved terms of at most 50 characters each. Starred terms take priority.
+Within each group it favours matches to the app, window title, website host and available transcript.
+Technical contexts also favour filenames. Usage and recency break ties. Ranking happens locally.
+The app sends selected terms to AssemblyAI and includes selected spellings in remote cleanup requests.
+
+Save `processTabPanels.test.ts` to restore the filename from “process tab panels dot test dot t s”
+or `process-tab-panels.test.ts`. If two saved names match, the formatter leaves the ambiguous spelling alone.
+It also recognises “Whisper Flow” as `Wispr Flow` and restores commands such as `pnpm build` and `pnpm dev`.
+Explicit corrections and exact saved spellings take priority.
+
+**Correct last dictation** suggests terms from your edits.
 Turn on **Remember corrections** to save selected replacements too. Check each suggestion before saving.
 In **Edit corrections**, put one pair such as `git hub => GitHub` on each line. Edit or delete a line to change it.
 A matching website correction overrides an app correction. Both override the dictionary correction.

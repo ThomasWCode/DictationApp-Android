@@ -1,5 +1,6 @@
 package com.thomaswcode.dictationapp.core
 
+import com.thomaswcode.dictationapp.core.settings.AppSettings
 import com.thomaswcode.dictationapp.core.transcription.AssemblyAiStreamingTranscriber
 import com.thomaswcode.dictationapp.core.transcription.SessionOptions
 import com.thomaswcode.dictationapp.core.transcription.TranscriptAssembler
@@ -41,7 +42,7 @@ class StreamingTranscriberTest {
      * Answers the first audio with [onAudio]'s turns and ForceEndpoint with [onForceEndpoint]'s (a pause between each),
      * then Terminate with the summary.
      */
-    private fun scriptedServer(onAudio: List<String>, onForceEndpoint: List<String>) = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+    private fun scriptedServer(onAudio: List<String>, onForceEndpoint: List<String>, pauseMs: Long = 150) = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
         private var heard = false
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -58,7 +59,7 @@ class StreamingTranscriberTest {
             when {
                 text.contains("ForceEndpoint") -> onForceEndpoint.forEach {
                     webSocket.send(it)
-                    Thread.sleep(150)
+                    Thread.sleep(pauseMs)
                 }
                 text.contains("Terminate") -> {
                     webSocket.send("""{"type":"Termination","audio_duration_seconds":2.3,"session_duration_seconds":3.0}""")
@@ -69,11 +70,11 @@ class StreamingTranscriberTest {
     })
 
     /** Connects, sends 2 s of audio and waits until the server's answer to it is in the transcript. */
-    private suspend fun connected(heard: String): Pair<AssemblyAiStreamingTranscriber, TranscriptAssembler> {
+    private suspend fun connected(heard: String, manual: Boolean = false): Pair<AssemblyAiStreamingTranscriber, TranscriptAssembler> {
         val t = AssemblyAiStreamingTranscriber(OkHttpClient(), StaticKeys(), NoLogger, server.url("/ws").toString().replace("http", "ws"))
         val assembler = TranscriptAssembler()
         t.onTurn = { synchronized(assembler) { assembler.ingest(it) } }
-        t.connect(SessionOptions(speechModel = "universal-3-5-pro", minTurnSilenceMs = 1000))
+        t.connect(SessionOptions(speechModel = if (manual) AppSettings.SPEECH_MODEL_AGENT_MANUAL else AppSettings.SPEECH_MODEL_PRO, minTurnSilenceMs = 1000))
         t.sendAudio(ByteArray(64_000))
         val deadline = System.currentTimeMillis() + 3_000
         while (text(assembler) != heard) {
@@ -84,6 +85,42 @@ class StreamingTranscriberTest {
     }
 
     private fun text(assembler: TranscriptAssembler) = synchronized(assembler) { assembler.finalText }
+
+    @Test
+    fun replayCanReceiveASummaryAfterTheLiveBillingTimeout() = runBlocking {
+        server.enqueue(scriptedServer(listOf(turn(0, "hello", false, false)),
+            listOf(turn(0, "Hello.", true, true, 1800)), pauseMs = 1_150))
+        val (t, _) = connected("hello", manual = true)
+        assertNotNull(t.shutdown(2_500))
+    }
+
+    @Test
+    fun manualFinalAfterAPauseStartsCleanupEvenWithoutAPartial() = runBlocking {
+        for (partial in listOf(true, false)) {
+            val audio = if (partial) listOf(turn(0, "hello", false, false)) else emptyList()
+            server.enqueue(scriptedServer(audio, listOf(turn(0, "Hello, world.", true, true, 300))))
+            val (t, assembler) = connected(if (partial) "hello" else "", manual = true)
+            var atSignal: String? = null
+            val summary = t.shutdown(2_500) { atSignal = text(assembler) }
+            assertEquals("Hello, world.", atSignal)
+            assertNotNull(summary)
+        }
+    }
+
+    @Test
+    fun manualUncertainFinalWaitsForTheTail() = runBlocking {
+        for ((durationMs, firstEnd) in listOf(11_000 to 500, 2_000 to null, 2_000 to 3_000)) {
+            val force = listOf(turn(0, "Start.", true, true, firstEnd), turn(1, "Tail.", true, true, durationMs - 100))
+            server.enqueue(scriptedServer(listOf(turn(0, "start", false, false)), force))
+            val (t, assembler) = connected("start", manual = true)
+            repeat((durationMs - 2_000) / 1_000) { t.sendAudio(ByteArray(32_000)) }
+            var atSignal: String? = null
+            val summary = t.shutdown(2_500) { atSignal = text(assembler) }
+            assertNull(atSignal)
+            assertNotNull(summary)
+            assertEquals("Start. Tail.", text(assembler))
+        }
+    }
 
     @Test
     fun theClosingTurnIsSignalledInItsFormattedFormOnceTheTranscriptHasIt() = runBlocking {

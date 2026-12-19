@@ -259,6 +259,21 @@ The Windows decisions file ("Eighth round") has the same rows; this records the 
 - **Android keys** are saved through Settings or the debug receiver’s private JSON file.
   A partial import updates only the keys it supplies. The receiver deletes the file even if parsing fails.
 
+## Manual turns and dictionary matching in 0.7.0
+
+- **Speech model** defaults to Realtime Agent 3.7 manual. Older settings only record the model ID.
+  The app cannot tell whether someone chose Pro explicitly. Every saved Pro selection therefore changes once.
+  Other choices stay intact. Selecting Pro after migration keeps it on subsequent launches.
+- **End of speech** uses `ForceEndpoint` without adding silence in manual mode.
+  A recent formatted final can arrive without any partial transcript.
+  The nine-second limit leaves one second of margin before the ten-second safety timeout.
+  Older or uncertain endings and a backlog over 1.5 seconds still require a summary.
+- **Corrections** can span sentence breaks. The validator checks the revised quantity and any later negation.
+  A period between a bullet count and its item can come from a pause. The formatter rejoins them.
+- **Dictionary selection** uses the app, title, host and available transcript locally to rank saved terms.
+  Stars take priority. Matching never adds arbitrary title text to the vocabulary.
+  Spoken filename variants must identify a single selected filename before the formatter restores its spelling.
+
 ## Testing notes
 
 - JVM tests: the Windows Core test cases ported (normaliser, lists, validator, prompt, assembler, protocol

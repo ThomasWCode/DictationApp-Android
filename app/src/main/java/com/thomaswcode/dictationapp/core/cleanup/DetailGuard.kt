@@ -4,7 +4,12 @@ package com.thomaswcode.dictationapp.core.cleanup
 internal object DetailGuard {
     private val marker = Regex("""(?m)^[ \t]*(?:[-*•]|[0-9]{1,2}[.)])[ \t]+""")
     private val correction = Regex("""(?i)\b[\p{L}\d]+[, ]+(?:no,? i mean|i mean|sorry|correction|no,|(?<=, )no|no(?= \d)|(?:actually[, ]+)?make that)[, ]+(?=[\p{L}\d])""")
-    private val revisedQuantity = Regex("""(?<![\p{L}\d])[$£€]?[+\-−]?\d+(?:[.,:/]\d+)*(?: *([\p{L}]+|%|°[cf]))?[.!?, ]+(?:actually[, ]+)?(?:make that|no(?:,? i mean)?|sorry|i mean|correction)[, ]+([$£€]?[+\-−]?\d+(?:[.,:/]\d+)*)(?= *([\p{L}]+|%|°[cf])|[.!?, ]|$)""")
+    // Allow a pause or dash around the correction, but never consume a minus sign on the revised value.
+    private val revisedQuantity = Regex(
+        """(?<![\p{L}\d])[$£€]?[+\-−]?\d+(?:[.,:/]\d+)*(?: *([\p{L}]+|%|°[cf]))?""" +
+            """[.!?,:;—– ]+(?:actually[, ]+)?(?:make that|no(?:,? i mean)?|sorry|i mean|correction)[.!?,:;—– ]+""" +
+            """([$£€]?[+\-−]?\d+(?:[.,:/]\d+)*)(?= *([\p{L}]+|%|°[cf])|[.!?,:;—– ]|$)""",
+    )
     private const val DATE_PATTERN = """\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|yesterday|tonight|noon|midnight)\b"""
     private val dateWord = Regex(DATE_PATTERN, RegexOption.IGNORE_CASE)
     private val revisedPhrase = Regex(
@@ -51,6 +56,9 @@ internal object DetailGuard {
     }
 
     fun check(source: String, answer: String): String? {
+        // Only the speaker can retract a quantity. A model reply must already contain the final value.
+        if (revisedQuantity.containsMatchIn(normaliseNumbers(answer))) return "unresolved-correction"
+
         val revisedTerms = mutableSetOf<String>()
         val before = canonical(source, revisedTerms)
         val after = canonical(answer)
@@ -72,7 +80,9 @@ internal object DetailGuard {
             fun item(text: String, match: MatchResult): List<String> {
                 val start = match.range.last + 1
                 val end = text.indexOf('\n', start)
+                // A matching count cannot prove that the item itself survived.
                 return OutputValidator.words(canonical(text.substring(start, if (end < 0) text.length else end)))
+                    .filter { word -> word.any { it.isLetter() } }
             }
 
             val input = items.map { item(source, it) }

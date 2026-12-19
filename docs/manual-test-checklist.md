@@ -4,6 +4,21 @@ Run on a real phone after `adb install -r app-debug.apk`. For each app row: the 
 keyboard, tap and hold both insert, spacing is right after a second dictation, and the history record shows the
 right app, tone and status.
 
+## Version 0.7.0
+
+- [ ] Confirm a fresh installation uses Realtime Agent 3.7 manual.
+- [ ] Upgrade a Pro installation. Check that manual is selected. Switch back to Pro, restart and check it stays selected.
+- [ ] Upgrade with automatic Agent or Universal Streaming selected. Check the model stays unchanged.
+- [ ] In manual mode, finish a short phrase before any partial text appears. Check the complete ending in History.
+- [ ] Pause for ten seconds, add another word and stop. Check that the last word survives or the recording awaits Retry.
+- [ ] Check “Send 45 boxes— no, 54 boxes” and “Send 45 boxes. No. 54 boxes.” An accepted correction keeps 54.
+- [ ] Say “bullet point two cables, bullet point one charger”. Check for `- 2 cables` and `- 1 charger`.
+- [ ] Save `processTabPanels.test.ts`. Check “process tab panels dot test dot t s” and `process-tab-panels.test.ts` restore its spelling.
+- [ ] Check “Whisper Flow”, “p n p m build” and “p n p m dev” become `Wispr Flow`, `pnpm build` and `pnpm dev`.
+- [ ] In a test profile with over 100 terms, star a rare filename. Check its spoken form restores the saved spelling.
+- [ ] Repeat with an unstarred filename matching the active window title. Check for the exact spelling in History.
+- [ ] Restore the original speech model and remove the test terms.
+
 ## Setup
 
 - [ ] Home lists AssemblyAI key, Microphone, Bubble, Messages, optional cleanup key and Keep running.

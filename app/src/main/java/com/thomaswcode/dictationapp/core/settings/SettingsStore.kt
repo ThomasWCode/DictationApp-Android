@@ -122,6 +122,11 @@ class JsonSettingsStore(
             }
         }
 
+        if (s.schemaVersion < 5) {
+            val model = if (s.speechModel == AppSettings.SPEECH_MODEL_PRO) AppSettings.SPEECH_MODEL_AGENT_MANUAL else s.speechModel
+            s = s.copy(schemaVersion = 5, speechModel = model)
+        }
+
         return s
     }
 

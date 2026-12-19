@@ -66,6 +66,7 @@ class AppGraph(val app: Application) {
     val clipboard = AndroidClipboard(app)
     val bridge = AccessibilityBridge(clipboard, logger)
     val llm = LlmPostProcessor(SdkAnthropicClients, keys, { settings.current }, logger)
+    val cleanup = PostProcessorRouter(PassthroughPostProcessor(), llm)
     /** When this process started: recordings last written before it were left by an earlier run. */
     private val startedAt = System.currentTimeMillis()
     val retention = HistoryRetention(history, settings, paths, logger, notifier = notifier, runStartedAt = startedAt)
@@ -85,7 +86,7 @@ class AppGraph(val app: Application) {
         inserter = bridge,
         clipboard = clipboard,
         notifier = notifier,
-        postProcessor = PostProcessorRouter(PassthroughPostProcessor(), llm),
+        postProcessor = cleanup,
         history = history,
         settings = settings,
         hub = hub,

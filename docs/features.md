@@ -66,6 +66,8 @@ a dictation already running refuses it with a toast.
 Choose None, Light, Medium or High cleanup and a Neutral, Formal or Casual tone.
 None with Neutral uses local formatting unless you request shortening, another edit or a custom AI hint.
 Fast local cleanup is on by default. It can handle short, simple replies after transcription.
+A spoken bullet list with a count and one word per item can also finish locally.
+It can include a short heading such as “Packing list”.
 Formal tone, High cleanup, spoken corrections and complex sentences normally request a remote edit.
 Transcription still sends audio to AssemblyAI.
 

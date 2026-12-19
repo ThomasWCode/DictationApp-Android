@@ -43,6 +43,16 @@ class QuantityCleanupTest {
     }
 
     @Test
+    fun fastListsRequireSimpleCountedItems() {
+        val request = PostProcessRequest(CleanupLevel.Medium, Tone.Neutral, emptyList(), "editor", null, null, fast = true)
+        assertTrue(WritingRules.canFinishLocally(packing, request))
+        assertFalse(WritingRules.canFinishLocally(packing, request.copy(fast = false)))
+        assertFalse(WritingRules.canFinishLocally(packing, request.copy(tone = Tone.Formal)))
+        assertFalse(WritingRules.canFinishLocally(packing + " Actually, make that four.", request))
+        assertFalse(WritingRules.canFinishLocally("Bullet point two or three chargers. Bullet point 4 cables.", request))
+    }
+
+    @Test
     fun bulletCountsSurviveLocalAndRemoteCleanup() {
         val request = PostProcessRequest(CleanupLevel.Light, Tone.Neutral, emptyList(), "editor", null, null)
         assertEquals(expected, WritingRules.format(packing, request))

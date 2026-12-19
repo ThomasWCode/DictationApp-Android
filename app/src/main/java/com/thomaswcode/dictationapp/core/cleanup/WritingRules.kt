@@ -51,6 +51,9 @@ object WritingRules {
     internal fun hasCustomHint(request: PostProcessRequest): Boolean =
         request.appHint?.trim() !in listOf(null, "", "This is a chat message.", "This is an email.", "This is a document.", "This is a code editor.", "This is a terminal.")
 
+    // A short heading and a count plus a single item per bullet need no remote rewrite.
+    private val countedBullets = Regex("""(?:[\p{L} -]{1,48}:\n)?- [0-9]{1,6} [\p{L}-]+(?:\n- [0-9]{1,6} [\p{L}-]+){1,11}""")
+
     // The transcriber has already punctuated a short reply. Let the model handle rewrites and joined turns.
     internal fun canFinishLocally(text: String, request: PostProcessRequest): Boolean {
         if (!request.fast || request.tone == Tone.Formal || request.level == CleanupLevel.High ||
@@ -59,6 +62,10 @@ object WritingRules {
         ) return false
 
         val reply = text.trim()
+        if (reply.length <= 512 && reply.contains("bullet point", ignoreCase = true)) {
+            return countedBullets.matches(format(reply, request))
+        }
+
         return reply.length in 2..120 && (reply.last() in ".!?" || simple.matches(reply)) && reply.any { it.isLetter() } &&
             reply.split(' ').count { it.isNotEmpty() } <= 16 && !complex.containsMatchIn(reply) &&
             !specificDateOrCount.containsMatchIn(reply) && !DetailGuard.hasNumber(reply) && !SpokenCommandNormaliser.hasCommand(reply)

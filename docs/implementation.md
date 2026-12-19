@@ -9,13 +9,13 @@ app/src/main/java/com/thomaswcode/dictationapp/
     Logger.kt
     audio/     AudioFrame, AudioCapture(+Factory), AudioSink(+Factory), WavFileSink, WavData, WavReplayAudioCapture
     cleanup/   CleanupLevel/Tone, SpokenCommandNormaliser, ListFormatter, OutputValidator, PromptBuilder,
-               TextPostProcessor + Passthrough + Router, LlmPostProcessor (OkHttp)
+               WritingRules, DetailGuard, TextPostProcessor + Passthrough + Router, LlmPostProcessor (Anthropic SDK)
     dictionary/ DictionaryTerm, KeytermsSelector, CorrectionDiffer
     history/   DictationRecord, RecordStatus, RetentionPolicy, HistoryRepository, CostEstimator
     insertion/ InsertMethod, ForegroundContext(+Provider), TextInserter, Clipboard, Notifier, InsertionTextFormatter
-    rules/     AppRule, AppRulesResolver, DefaultAppRules (Android packages)
-    session/   DictationStateMachine, DictationStatus, StatusHub, DictationOrchestrator
-    settings/  AppSettings, JsonSettingsStore, SecretStore, SettingsApiKeyProvider, AppPaths
+    rules/     AppRule, AppRulesResolver, LegacyAppRules (settings migration)
+    session/   DictationStateMachine, DictationStatus, StatusHub, DictationOrchestrator, WritingOptions
+    settings/  AppSettings, JsonSettingsStore, SecretStore, SettingsApiKeyProvider, AppPaths, WritingProfile, Corrections
     transcription/ SessionOptions, Messages (+parser), TranscriptAssembler, StreamingTranscriber,
                AssemblyAiStreamingTranscriber (OkHttp WebSocket)
   platform/
@@ -40,11 +40,21 @@ Each Windows class became a Kotlin file with the same responsibilities and const
   in a single step (`Files.move` with `ATOMIC_MOVE`); a failed write keeps the settings as they were and reports to
   a toast. A corrupt file is renamed `.corrupt-<time>` and unknown keys and enum values fall back to defaults
   (`coerceInputValues`).
-- **LLM client**: `withTimeout(8 s)` around the chain and OkHttp's `call.timeout()` for each 4 s attempt. Only a
-  401 (the key) stops the chain; 403, 404, 429, other HTTP errors, timeouts, invalid output and a reply whose
-  `finish_reason` is not `stop` move on. The record keeps every attempt's reason.
-- **Transcriber**: OkHttp's WebSocket queues frames in order, so ForceEndpoint and Terminate always follow the
-  last audio frame. The shutdown handshake is the same sequence and budgets.
+- **WritingProfile** serialises version 1 JSON with `terms`, `replacements` and `rules`.
+  Import reads up to one million characters. It merges terms and corrections without regard to case.
+  Matching rules keep their position. Android skips Windows process targets.
+- **WritingRules** handles local formatting and applies substitutions to validated Claude edits.
+  Global corrections come first, then package and website corrections. The last matching source wins.
+  The router can finish confirmed simple replies locally within 16 words and 120 characters.
+  A reconnect, open turn or marked pause excludes this shortcut. Explicit shortening and re-cleaning request Claude.
+- **LLM client** uses the Anthropic Java SDK with four seconds per model and eight seconds overall.
+  A rejected key stops the chain. Other failures and rejected edits allow fallback.
+  `DetailGuard` checks quantities, date words, negation and list items after accounting for explicit corrections.
+  Exhausting the chain returns locally formatted text.
+- **Transcriber** uses an OkHttp WebSocket. Both Agent choices send `assemblyai-stt-3-7-realtime-agent`.
+  Manual mode adds `mode=manual` and omits silence thresholds and the silence tail.
+  Both use `ForceEndpoint` then `Terminate`. Rejected audio sends signal a fault.
+  Without a confirmed closing turn or termination summary the recording goes to Retry.
 - **Orchestrator**: a single-reader `Channel` of control events (Press, Release, HandsFree, Cancel, Interrupt);
   each session runs as a coroutine that `select`s on connect / release / cancel / fault / interrupt / cap, exactly
   like the Windows `Task.WhenAny`, and re-checks the discard after each select so it wins a tie with the release.
@@ -55,6 +65,13 @@ Each Windows class became a Kotlin file with the same responsibilities and const
   `deliver` step (rule, checks, toasts, a clipboard lock shared with Retry). Helper jobs (connect, sender,
   silent-mic watcher, cap timer) live in a per-session supervisor that is cancelled when the session ends; each
   dictation logs one line of phase times (no text).
+- **Overlap** starts a second live bubble session after the first microphone stops.
+  Each session has its own state machine. Only the current session controls the bubble.
+  The second waits for the previous job before delivery. Caller requests, WAV simulations and retries stay exclusive.
+- **History** stores the website host and serialised app options in SQLite. Schema 3 adds nullable `writing_options`.
+  Retry reuses the saved style. History previews pass the raw transcript to cleanup without replaying the WAV.
+  A confirmed turn can reach delivery before billing arrives. A later summary updates only the cost column.
+  Reconnected streams use recording duration for the estimate.
 
 ## Accessibility service
 
@@ -72,10 +89,10 @@ Each Windows class became a Kotlin file with the same responsibilities and const
   address-shaped text only; when the bar has scrolled away, the last address seen in the last three minutes
   (`UrlMemory`), which the service refreshes at every evaluation. Insertion runs on the main thread: refresh the
   node, read the text and selection (treating hint text as empty unless the field shows signs of real text),
-  format the spacing, `ACTION_SET_TEXT` the spliced text, move the cursor with `ACTION_SET_SELECTION`, wait 80 ms
-  and read back; if unchanged, clipboard + `ACTION_PASTE`; if that is refused, clipboard only. With no field
-  focused, the field the dictation started in is used if still on screen, but never pasted into once it has lost
-  focus.
+  and format the spacing. The bridge checks focus, node identity, package and window before insertion.
+  After `ACTION_SET_TEXT`, it reads immediately and retries the read after 16 and 80 ms if needed.
+  A confirmed write moves the cursor. Only an explicit rejection with unchanged text permits a fallback paste.
+  The bridge rechecks focus and contents before pasting. Uncertain writes leave a copy for manual review.
 - Placeholders reported as text: WhatsApp's empty fields report their placeholder as the text, with no hint text
   and `isShowingHintText` false. The chat box is an EditText that reports "Message" but none of the cursor actions
   TextView adds whenever it holds real text (`ACTION_SET_SELECTION`, movement granularities), and no cursor
@@ -102,11 +119,11 @@ Each Windows class became a Kotlin file with the same responsibilities and const
   wobble so a steady voice still looks alive), the hands-free pill and outcome rings on a Canvas, invalidating
   every frame only while animating.
 - `LevelMeter` (in `core/audio`, fed each frame's peak by the orchestrator) scales the bars to the user's voice, in
-  decibels: the noise is the third-quietest of the last 30 frames (3 s), a frame 10 dB above it is speech, and the
+  decibels: the noise is the third-quietest of the last 30 frames, a frame 10 dB above it is speech, and the
   average speaking level is a plain mean over the first 10 speech frames, then a moving average (8% per frame, each
   frame counted as at most 10 dB away, so a tap barely moves it). The bars are full 5 dB above the average speaking
-  level and empty 6 dB above the noise, kept 12 to 25 dB below the speaking level: without the 12 dB limit, three
-  seconds of speech without a quiet frame became the noise reading and emptied the bars mid-sentence. Frames at or
+  level and empty 6 dB above the noise, kept 12 to 25 dB below the speaking level: without the 12 dB limit, sustained
+  speech without a quiet frame became the noise reading and emptied the bars mid-sentence. Frames at or
   below −80 dBFS are ignored, and the bars stay down until speech has been heard. Every step is relative, so the
   same speech shows the same bars at any microphone volume. The orchestrator keeps one meter for the microphone
   across dictations; a replayed test WAV gets a fresh one.
@@ -133,7 +150,7 @@ Each Windows class became a Kotlin file with the same responsibilities and const
 ## Microphone
 
 `AudioRecord` with `VOICE_RECOGNITION` at 16 kHz mono PCM16, which is AssemblyAI's format, so there is no
-resampling. 100 ms frames are read on a max-priority thread; a short last read is zero-padded to a whole frame.
+resampling. A dedicated thread reads 50 ms frames. Silence fills any remaining space in the last frame.
 `stop()` joins the thread (≤400 ms) so the final frame reaches the socket before the channel closes. The chosen
 input device is set as preferred; without one, the phone's own microphone is preferred whenever another input is
 connected. A chosen Bluetooth headset is brought up by selecting its output with the same address as the

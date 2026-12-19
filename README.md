@@ -2,25 +2,27 @@
 
 Wispr Flow–style dictation for Android, ported from the [Windows DictationApp](https://github.com/ThomasWCode/DictationApp).
 Tap into any text field and a small floating bubble appears at the edge of the screen, just above the keyboard. Tap
-it (or hold it) and speak: your words are transcribed by AssemblyAI, cleaned up by Claude, and typed into the field.
+it or hold it and speak. AssemblyAI transcribes your words. DictationApp cleans up the text and inserts it at the cursor.
 
 - **The bubble**: a small circle that follows the keyboard, adjustable in size (50–160%) and idle opacity
   (20–100%). There is no full floating window on Android, only the bubble.
-  - **Tap**: hands-free. The bubble becomes a pill with **✕** (discard), a live level meter, and **✓** (insert),
-    with **→|** under the ✓ to insert a shortened version: what speaking added is cut, every detail kept.
+  - **Tap** to record hands-free. The pill shows **✕** to discard, a live level meter and **✓** to insert.
+    Once the microphone stops, you can start another recording while the first finishes. Text arrives in order.
   - **Hold**: push-to-talk; release to insert. Slide your finger away before releasing to discard.
   - **Drag**: it snaps to the nearest edge and remembers its height above the keyboard. Drop it on the
     **Hide 10 min** target at the bottom to snooze it.
   - Red while listening, breathing blue while finishing, grey when offline, an amber ring when cleanup was skipped.
   - Hidden in password, PIN, number and phone fields, and in any app you list.
-- **Same pipeline and settings as Windows**: AssemblyAI Universal-3.5 Pro streaming with the personal dictionary
-  as key terms; Claude Haiku 5.5 cleanup (None/Light/Medium/High) and tone (Neutral/Formal/Casual) with the same prompt, fallback
-  chain and output validation; optional app rules per app package or website (none by default: every app follows your defaults until you
-  add it, e.g. Gmail formal or WhatsApp casual).
+- **Speech models** include Universal-3.5 Pro by default, Universal Streaming and Realtime Agent 3.7 with automatic or manual turns.
+- **Writing style** uses your defaults and optional app or website rules. Simple replies can finish locally after transcription.
+  Claude handles more complex edits. Preview local changes before saving a rule.
+- **Dictionary** lets you save corrections and transfer terms, corrections and rules between Android and Windows.
+  Exports are plain text. Keep the JSON file private.
 - **For Decrastination's chat**: its mic asks DictationApp for the words, shown on DictationApp's own pill over the
   chat and handed back to it (see [features](docs/features.md#dictation-for-another-app)).
 - **History**: searchable, with audio playback, Copy, Insert, Retry (failed dictations), Undo AI edit, Delete,
-  retention settings and a cost estimate. **Correct last dictation** turns your fixes into dictionary terms.
+  retention settings and a cost estimate. In 0.5.0, open a transcript and choose **Clean again** or **Shorten**.
+  Copy the preview without changing the record or uploading the audio again.
 
 Docs: [features](docs/features.md) · [implementation](docs/implementation.md) · [decisions](docs/decisions.md) ·
 [manual test checklist](docs/manual-test-checklist.md)
@@ -35,7 +37,7 @@ The app is built as a debug APK and is not signed for the Play Store.
    ```
    Copying the APK to the phone and opening it also works (allow "Install unknown apps" for your file manager).
 2. Open **DictationApp**. The Home screen lists what is left to set up:
-   - **AssemblyAI key** (Settings › API & models). **Anthropic key** is optional but needed for cleanup and tone.
+   - **AssemblyAI key** (Settings › API & models). **Anthropic key** is optional and enables Claude edits.
    - **Microphone**: tap Allow.
    - **Bubble (accessibility service)**: tap Turn on, choose **DictationApp bubble** and switch it on.
      If the APK was installed from a file (not with adb), Android 13+ blocks this as a *restricted setting*:

@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardTab
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.FilledIconButton
@@ -83,7 +82,6 @@ class DictateActivity : ComponentActivity() {
                 DictatePill(
                     status = status,
                     onDiscard = { graph.orchestrator.cancel() },
-                    onShorten = { graph.orchestrator.releaseShortened() },
                     onFinish = { graph.orchestrator.release() },
                 )
             }
@@ -134,7 +132,7 @@ class DictateActivity : ComponentActivity() {
 }
 
 @Composable
-private fun DictatePill(status: DictationStatus, onDiscard: () -> Unit, onShorten: () -> Unit, onFinish: () -> Unit) {
+private fun DictatePill(status: DictationStatus, onDiscard: () -> Unit, onFinish: () -> Unit) {
     val recording = status.forCaller && (status.state == DictationState.Arming || status.state == DictationState.Recording)
     // Back is ✕ while it records; once finishing, the dictation always ends with its text (as the bubble's does).
     BackHandler { if (recording) onDiscard() }
@@ -170,7 +168,6 @@ private fun DictatePill(status: DictationStatus, onDiscard: () -> Unit, onShorte
                         },
                         modifier = Modifier.weight(1f).height(32.dp),
                     )
-                    IconButton(onClick = onShorten, enabled = recording) { Icon(Icons.AutoMirrored.Rounded.KeyboardTab, contentDescription = "Finish shortened") }
                     FilledIconButton(
                         onClick = onFinish,
                         enabled = recording,

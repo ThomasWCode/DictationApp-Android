@@ -37,7 +37,7 @@ object OutputValidator {
     /** Chinese and Japanese characters, each counted as a word: those scripts have no spaces between words. */
     private val cjk = Regex("""([\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])""")
 
-    fun validate(rawInput: String, modelOutput: String?, concise: Boolean = false): ValidationResult {
+    fun validate(rawInput: String, modelOutput: String?, concise: Boolean = false, abbreviations: Boolean = false): ValidationResult {
         if (modelOutput == null) {
             return ValidationResult(false, "", "empty")
         }
@@ -58,8 +58,17 @@ object OutputValidator {
             }
         }
 
-        val inputLen = maxOf(1, rawInput.trim().length)
-        val ratio = text.length.toDouble() / inputLen
+        var source = SpokenCommandNormaliser.normalise(rawInput)
+        var answer = text
+        if (concise || abbreviations) {
+            source = expandShortenings(source)
+            answer = expandShortenings(answer)
+        }
+
+        val before = DetailGuard.canonical(source)
+        val after = DetailGuard.canonical(answer)
+        val inputLen = maxOf(1, before.length)
+        val ratio = after.length.toDouble() / inputLen
         if (inputLen >= 20 && ratio > MAX_LENGTH_RATIO) {
             return ValidationResult(false, text, "too-long:" + String.format(Locale.ROOT, "%.2f", ratio))
         }
@@ -70,12 +79,13 @@ object OutputValidator {
 
         // Shortened, the speaker's "oh my god" may come back as "omg": both sides are compared written out, so a
         // transcript that already says "omg" or names Eve still matches itself.
-        val overlap = if (concise) wordOverlap(expandShortenings(rawInput), expandShortenings(text)) else wordOverlap(rawInput, text)
+        val overlap = wordOverlap(before, after)
         if (overlap != null && overlap < MIN_WORD_OVERLAP) {
             return ValidationResult(false, text, "not-the-transcript:" + String.format(Locale.ROOT, "%.2f", overlap))
         }
 
-        return ValidationResult(true, text, null)
+        val issue = DetailGuard.check(source, answer)
+        return ValidationResult(issue == null, text, issue)
     }
 
     /**
@@ -129,7 +139,7 @@ object OutputValidator {
     /** [text] with each shortening written out, for comparing a shortened answer with the transcript. */
     fun expandShortenings(text: String): String = shortening.replace(text) { shortenings.getValue(it.value.lowercase(Locale.ROOT)) }
 
-    private fun words(s: String): List<String> {
+    internal fun words(s: String): List<String> {
         var text = normalise(s)
         for ((pattern, replacement) in contractions) text = pattern.replace(text, replacement)
         return word.findAll(cjk.replace(text.replace("'", ""), " $1 ")).map { it.value }.toList()

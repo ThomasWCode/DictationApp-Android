@@ -228,6 +228,23 @@ The Windows decisions file ("Eighth round") has the same rows; this records the 
 |---|---|---|
 | "Make the audio button in the felix chat use DictationApp on the phone instead of google" (Decrastination's chat), the text handed back rather than typed in by the bubble, the user chose | An exported `DictateActivity` runs the bubble's session for the caller (`CallerRequest`): hands-free from the start, on its own pill over the caller, the cleaned text returned as `RecognizerIntent.EXTRA_RESULTS`. Only `com.thomaswcode.decrastination` may ask (`callingPackage`). Its own action, not `RECOGNIZE_SPEECH`. Leaving the screen while it records finishes the dictation; a text the caller no longer waits for goes onto the clipboard. Android only: the Windows decisions file ("Eleventh round") records the difference. | The bubble needs a focused field and the keyboard open, where the chat's mic shows only while the keyboard is shut, and Google's screen gives text to place, not typed text. `callingPackage` is set by Android for a launch that waits for a result, so it cannot be faked by the caller; the two apps are signed with different keys, so a signature permission was not possible. `RECOGNIZE_SPEECH` would have put DictationApp in every app's speech chooser. |
 
+## Recording and writing rules (0.5.0)
+
+- **Recording controls** supersede the 0.3.3 Shorten button. Both pills keep discard, level bars and finish.
+  History offers a preview of a shorter edit. App rules can request shortening automatically.
+- **Concurrent delivery** allows one new recording while the previous one finishes. Only one session owns the microphone.
+  Delivery stays in order. An earlier recording cannot follow the new one into a different field.
+- **Insertion** checks the field immediately after a direct write. A delayed write can still appear.
+  When uncertain, leave a clipboard copy and warn the user to check before pasting.
+- **Streaming** keeps Universal-3.5 Pro as the default. Realtime Agent 3.7 offers automatic and manual turn detection.
+  Capture uses 50 ms frames. An unconfirmed transcript goes to Retry. A late billing summary can update cost separately.
+- **Cleanup** permits local formatting for simple replies. More complex edits use Claude with checks for changed details.
+  Casual WhatsApp messages use acronyms by default. Short words and dropping a final full stop require explicit rules.
+- **Saved context** keeps the website host and writing options for subsequent edits. Personal vocabulary stays editable.
+  This lets Retry use the original rule alongside new dictionary terms and corrections.
+- **Portability** uses a small JSON profile shared with Windows. Only terms, stars, corrections and rules travel.
+  The importer skips incompatible app targets because Android packages and Windows processes use different names.
+
 ## Testing notes
 
 - JVM tests: the Windows Core test cases ported (normaliser, lists, validator, prompt, assembler, protocol

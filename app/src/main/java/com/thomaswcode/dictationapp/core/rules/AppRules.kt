@@ -23,6 +23,12 @@ data class AppRule(
     val enabled: Boolean = true,
     /** Friendly name shown in the rules list (the app label when picked from the app list). */
     val label: String? = null,
+    val acronyms: Boolean? = null,
+    val clipWords: Boolean? = null,
+    val omitPeriod: Boolean? = null,
+    val concise: Boolean? = null,
+    val fast: Boolean? = null,
+    val replacements: String = "",
 ) {
     val displayTarget: String get() = if (!urlHost.isNullOrBlank()) urlHost else packageGlob.orEmpty()
 }
@@ -35,6 +41,12 @@ data class ResolvedRule(
     val hint: String?,
     val matchedBy: String,
     val matchedRule: AppRule? = null,
+    val acronyms: Boolean = false,
+    val clipWords: Boolean = false,
+    val omitPeriod: Boolean = false,
+    val concise: Boolean = false,
+    val fast: Boolean = true,
+    val replacements: String = "",
 )
 
 /** Pure. URL rule beats package rule beats defaults; within a kind, the first matching rule wins. */
@@ -70,7 +82,19 @@ object AppRulesResolver {
             packageRule != null -> "package:${packageRule.packageGlob}"
             else -> "default"
         }
-        return ResolvedRule(tone, level, insert, hint, matchedBy, urlRule ?: packageRule)
+        val whatsapp = context.packageName.equals("com.whatsapp", ignoreCase = true) ||
+            context.packageName.equals("com.whatsapp.w4b", ignoreCase = true) ||
+            (host != null && hostMatches(host, "whatsapp.com"))
+        return ResolvedRule(
+            tone, level, insert, hint, matchedBy, urlRule ?: packageRule,
+            acronyms = urlRule?.acronyms ?: packageRule?.acronyms ?: (tone == Tone.Casual && whatsapp),
+            clipWords = urlRule?.clipWords ?: packageRule?.clipWords ?: false,
+            omitPeriod = urlRule?.omitPeriod ?: packageRule?.omitPeriod ?: false,
+            concise = urlRule?.concise ?: packageRule?.concise ?: false,
+            fast = urlRule?.fast ?: packageRule?.fast ?: true,
+            replacements = listOfNotNull(packageRule?.replacements, urlRule?.replacements)
+                .filter { it.isNotBlank() }.joinToString("\n"),
+        )
     }
 
     /** `mail.google.com` matches rule host `mail.google.com` or `google.com` (suffix on a label boundary). */

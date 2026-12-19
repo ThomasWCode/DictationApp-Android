@@ -12,6 +12,13 @@ data class PostProcessRequest(
     val pauseMarkedTranscript: String? = null,
     /** Finished with the bubble's shorten button: cut what speaking added, keep every detail (PromptBuilder.conciseInstruction). */
     val concise: Boolean = false,
+    val fast: Boolean = false,
+    val acronyms: Boolean = false,
+    val clipWords: Boolean = false,
+    val omitPeriod: Boolean = false,
+    val replacements: String = "",
+    val forceRemote: Boolean = false,
+    val ruleShortening: Boolean = false,
 )
 
 data class PostProcessResult(
@@ -29,6 +36,7 @@ data class PostProcessResult(
     /** Prompt tokens read from the cache (billed at a tenth) and written to it (billed at 1.25 times). */
     val cacheReadTokens: Int? = null,
     val cacheWriteTokens: Int? = null,
+    val local: Boolean = false,
 ) {
     companion object {
         fun passthrough(text: String) = PostProcessResult(text, false, null, null)
@@ -42,22 +50,24 @@ interface TextPostProcessor {
     suspend fun warmUp() = Unit
 }
 
-/** Spoken-command normalisation only; no network. */
+/** Spoken commands and writing rules, without a model call. */
 class PassthroughPostProcessor : TextPostProcessor {
     override suspend fun process(rawTranscript: String, request: PostProcessRequest): PostProcessResult =
-        PostProcessResult.passthrough(SpokenCommandNormaliser.normalise(rawTranscript))
+        PostProcessResult.passthrough(WritingRules.format(rawTranscript, request))
 }
 
-/** Sends None+Neutral to the passthrough (no network call) and everything else to the LLM. */
+/** Keep None+Neutral and eligible fast replies local. Always send explicit re-cleans and shortening. */
 class PostProcessorRouter(
     private val passthrough: TextPostProcessor,
     private val llm: TextPostProcessor,
 ) : TextPostProcessor {
     override suspend fun process(rawTranscript: String, request: PostProcessRequest): PostProcessResult =
-        if (needsLlm(request.level, request.tone) || request.concise) {
-            llm.process(rawTranscript, request)
-        } else {
-            passthrough.process(rawTranscript, request)
+        when {
+            request.forceRemote || request.concise || WritingRules.hasCustomHint(request) -> llm.process(rawTranscript, request)
+            !needsLlm(request.level, request.tone) -> passthrough.process(rawTranscript, request)
+            WritingRules.canFinishLocally(rawTranscript, request) ->
+                PostProcessResult(WritingRules.format(rawTranscript, request), false, null, null, local = true)
+            else -> llm.process(rawTranscript, request)
         }
 
     /** Warmed whatever the style: the app rule that decides it is only known once the field lookup returns. */

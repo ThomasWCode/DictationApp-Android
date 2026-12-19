@@ -118,7 +118,7 @@ class LlmPostProcessor(
     }
 
     override suspend fun process(rawTranscript: String, request: PostProcessRequest): PostProcessResult {
-        val fallback = SpokenCommandNormaliser.normalise(rawTranscript)
+        val fallback = WritingRules.format(rawTranscript, request)
         val key = keys.llmKey() ?: return PostProcessResult(fallback, false, null, "no-llm-key")
         val models = modelChain(request.modelOverride)
         if (models.isEmpty()) {
@@ -135,7 +135,7 @@ class LlmPostProcessor(
         ) marked else rawTranscript
         val pauseMarkers = input !== rawTranscript
         val systemPrompt = PromptBuilder.buildSystemPrompt(
-            PromptContext(request.level, request.tone, request.keyterms, request.appName, request.url, request.appHint, pauseMarkers, request.concise),
+            PromptContext(request.level, request.tone, request.keyterms, request.appName, request.url, request.appHint, pauseMarkers, request.concise, request.ruleShortening),
         )
         val started = System.nanoTime()
         val attempts = mutableListOf<String>() // one reason per failed attempt: the trail kept when every model fails
@@ -165,7 +165,11 @@ class LlmPostProcessor(
                         }
 
                         // Markers removed first, so the checks see exactly the text that would be inserted.
-                        val validation = OutputValidator.validate(rawTranscript, if (pauseMarkers) TranscriptAssembler.removePauseMarkers(parsed.content) else parsed.content, request.concise)
+                        var validation = OutputValidator.validate(rawTranscript, if (pauseMarkers) TranscriptAssembler.removePauseMarkers(parsed.content) else parsed.content, request.concise, request.acronyms || request.clipWords)
+                        if (validation.isValid && WritingRules.introducesDisabledShortening(rawTranscript, validation.text, request)) {
+                            validation = ValidationResult(false, validation.text, "disabled-shortening")
+                        }
+
                         if (!validation.isValid) {
                             attempts.add("$model:invalid-${validation.reason}")
                             // Reason and size only: log files outlive the history retention, so no dictated text.
@@ -176,7 +180,7 @@ class LlmPostProcessor(
                         val elapsed = (System.nanoTime() - started) / 1_000_000
                         lastCallAt = System.nanoTime()
                         logger.info("LLM cleanup via $model in $elapsed ms (level=${request.level}, tone=${request.tone}, pauses=$pauseMarkers, stop=${stop ?: "none"}, tokens=${parsed.inputTokens}+${parsed.outputTokens}, cache read ${parsed.cacheRead} write ${parsed.cacheWrite})")
-                        val text = if (request.concise) PromptBuilder.lowercaseAbbreviations(validation.text, request.keyterms) else validation.text
+                        val text = WritingRules.finish(fallback, validation.text, request)
                         return@withTimeout PostProcessResult(text, true, model, null, parsed.inputTokens, parsed.outputTokens, configurationProblem, parsed.cacheRead, parsed.cacheWrite)
                     } catch (e: AnthropicServiceException) {
                         val code = e.statusCode()

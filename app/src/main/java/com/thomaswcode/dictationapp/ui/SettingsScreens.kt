@@ -293,7 +293,7 @@ fun StyleSettingsScreen(onBack: () -> Unit) {
             }
         }
 
-        Hint("Light and above rejoin a sentence the transcriber cut in two where you paused to think (the AI is told where each pause was). App rules override these per app. None with Neutral never calls the AI. If the AI is unavailable the raw transcript is inserted and the bubble flashes amber (cleanup skipped).")
+        Hint("Light and above rejoin a sentence the transcriber cut in two where you paused to think (the AI is told where each pause was). App rules override these per app. None with Neutral runs locally unless you request shortening or add a custom AI hint. If the AI is unavailable the raw transcript is inserted and the bubble flashes amber (cleanup skipped).")
     }
 }
 
@@ -454,6 +454,8 @@ fun ApiSettingsScreen(onBack: () -> Unit) {
         Panel {
             RadioRow(AppSettings.SPEECH_MODEL_PRO, s.speechModel, "Universal-3.5 Pro (~$0.45/h)", "Supports the personal dictionary and formatted turns.") { v -> graph.settings.update { it.copy(speechModel = v) } }
             RadioRow(AppSettings.SPEECH_MODEL_STANDARD, s.speechModel, "Universal Streaming (~$0.15/h)", "Cheaper.") { v -> graph.settings.update { it.copy(speechModel = v) } }
+            RadioRow(AppSettings.SPEECH_MODEL_AGENT, s.speechModel, "Realtime Agent 3.7 · automatic", "Detect turns while you speak.") { v -> graph.settings.update { it.copy(speechModel = v) } }
+            RadioRow(AppSettings.SPEECH_MODEL_AGENT_MANUAL, s.speechModel, "Realtime Agent 3.7 · manual", "End the turn when you finish recording.") { v -> graph.settings.update { it.copy(speechModel = v) } }
         }
 
         SectionHeader("Cleanup models")

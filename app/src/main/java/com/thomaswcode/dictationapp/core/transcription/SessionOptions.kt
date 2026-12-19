@@ -1,5 +1,6 @@
 package com.thomaswcode.dictationapp.core.transcription
 
+import com.thomaswcode.dictationapp.core.settings.AppSettings
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import java.text.DecimalFormat
@@ -21,7 +22,8 @@ data class SessionOptions(
     val inactivityTimeoutSeconds: Int? = null,
     val formatTurns: Boolean = true,
 ) {
-    val isPro: Boolean get() = speechModel.contains("pro", ignoreCase = true)
+    val manual: Boolean get() = speechModel == AppSettings.SPEECH_MODEL_AGENT_MANUAL
+    val isPro: Boolean get() = manual || speechModel == AppSettings.SPEECH_MODEL_AGENT || speechModel == AppSettings.SPEECH_MODEL_PRO
 
     fun buildQueryString(): String {
         val sb = StringBuilder()
@@ -30,14 +32,15 @@ data class SessionOptions(
         }
 
         add("sample_rate", sampleRate.toString())
-        add("speech_model", speechModel)
+        add("speech_model", if (manual) AppSettings.SPEECH_MODEL_AGENT else speechModel)
+        if (manual) add("mode", "manual")
         add("encoding", encoding)
         if (formatTurns) add("format_turns", "true")
         if (!prompt.isNullOrBlank() && isPro) add("prompt", prompt.take(MAX_PROMPT_LENGTH))
         if (keyterms.isNotEmpty()) add("keyterms_prompt", keytermsJson(keyterms))
         if (!languageCodes.isNullOrBlank()) add("language_codes", languageCodes)
-        minTurnSilenceMs?.let { add("min_turn_silence", it.toString()) }
-        maxTurnSilenceMs?.let { add("max_turn_silence", it.toString()) }
+        if (!manual) minTurnSilenceMs?.let { add("min_turn_silence", it.toString()) }
+        if (!manual) maxTurnSilenceMs?.let { add("max_turn_silence", it.toString()) }
         vadThreshold?.let { add("vad_threshold", DecimalFormat("0.###", DecimalFormatSymbols(Locale.ROOT)).format(it)) }
         inactivityTimeoutSeconds?.let { add("inactivity_timeout", it.toString()) }
         return sb.toString()

@@ -76,6 +76,8 @@ data class AppSettings(
     val dictionary: List<DictionaryTerm> = emptyList(),
     /** Per-app overrides. Empty by default: every app follows the Style defaults until the user adds one. */
     val appRules: List<AppRule> = emptyList(),
+    /** User-approved corrections, one "from => to" per line. App and website rules take precedence. */
+    val replacements: String = "",
 ) {
     val hasApiKey: Boolean get() = !apiKeyProtected.isNullOrEmpty()
 
@@ -91,6 +93,8 @@ data class AppSettings(
         const val CURRENT_SCHEMA = 3
         const val SPEECH_MODEL_PRO = "universal-3-5-pro"
         const val SPEECH_MODEL_STANDARD = "universal-streaming"
+        const val SPEECH_MODEL_AGENT = "assemblyai-stt-3-7-realtime-agent"
+        const val SPEECH_MODEL_AGENT_MANUAL = "$SPEECH_MODEL_AGENT:manual"
         const val DEFAULT_LLM_BASE_URL = "https://api.anthropic.com"
         const val DEFAULT_LLM_MODEL = "claude-haiku-5-5"
         const val BUBBLE_BASE_DP = 44

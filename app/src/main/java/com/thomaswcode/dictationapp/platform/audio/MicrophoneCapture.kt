@@ -25,7 +25,7 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 /**
- * AudioRecord at 16 kHz mono PCM16 (no resampling needed on Android), sliced into 100 ms frames on a
+ * AudioRecord at 16 kHz mono PCM16 (no resampling needed on Android), sliced into 50 ms frames on a
  * dedicated thread. VOICE_RECOGNITION is the source tuned for speech-to-text: no heavy AGC or call-style
  * noise suppression. An accessibility service may record while another app is in front, which is what
  * lets the bubble dictate into any app.
@@ -119,10 +119,12 @@ class MicrophoneCapture(
                 route = BluetoothRoute.request(context, audioManager, chosen, logger)
                 if (route != null) switchTo = chosen else bluetoothFailed(chosen, "it could not be switched to its call microphone")
                 phone?.let { record.preferredDevice = it }
-            } else {
+            } else if (phone != null || (chosen != null && chosen.type != AudioDeviceInfo.TYPE_BUILTIN_MIC)) {
+                // Setting the existing built-in route can tear down and reopen the input before the first read.
                 (chosen ?: phone)?.let { record.preferredDevice = it }
             }
 
+            if (!running) return
             record.startRecording()
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 throw MicrophoneUnavailableException("The microphone did not start; another app may be using it.")
@@ -131,8 +133,10 @@ class MicrophoneCapture(
             recordingFrom = record.routedDevice?.let(InputDevices::nameOf) ?: "the default microphone"
             logger.info("Recording from $recordingFrom" + (chosen?.let { " (chosen: ${InputDevices.nameOf(it)})" } ?: ""))
 
-            val buffer = ByteArray(AudioFrame.FRAME_BYTES)
+            // Read the smallest legal streaming chunk so release need only drain up to 50 ms of speech.
+            val buffer = ByteArray(AudioFrame.SAMPLE_RATE * 2 * 50 / 1000)
             var position = 0L
+            val startup = MicrophoneStartup()
             while (running) {
                 var read = 0
                 while (read < buffer.size && running) {
@@ -150,8 +154,30 @@ class MicrophoneCapture(
                     // chunks of 50 ms or more, and the speech in it is kept.
                     val pcm = buffer.copyOf()
                     if (read < pcm.size) pcm.fill(0, read, pcm.size)
-                    onFrame?.invoke(AudioFrame(pcm, AudioFrame.peakOf(pcm, read), position))
-                    position += read * 1000L / (AudioFrame.SAMPLE_RATE * 2)
+                    val peak = AudioFrame.peakOf(pcm, read)
+                    val duration = read * 1000L / (AudioFrame.SAMPLE_RATE * 2)
+                    onFrame?.invoke(AudioFrame(pcm, peak, position))
+                    position += duration
+                    if (startup.retryAfterSilence(peak, duration) && route == null && running &&
+                        record.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+                    ) {
+                        // Never switch devices or work around Android muting a client. A completely flat
+                        // first input can be a stalled recorder. Reset it once while the user is recording.
+                        synchronized(recordLock) {
+                            if (!running) return
+                            if (audioManager.isMicrophoneMute || record.activeRecordingConfiguration?.isClientSilenced == true) {
+                                logger.warn("Microphone muted or silenced by Android")
+                            } else {
+                                logger.warn("Restarting the silent built-in input once after $position ms")
+                                record.stop()
+                                if (!running) return
+                                record.startRecording()
+                                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                                    throw MicrophoneUnavailableException("The microphone did not restart.")
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Between frames: switch to the Bluetooth microphone once its call link is up, or give up on it.
@@ -252,6 +278,24 @@ class BluetoothRoute private constructor(
                 BluetoothRoute(context, audioManager, null, deadline)
             }.onFailure { logger.warn("startBluetoothSco failed", it) }.getOrNull()
         }
+    }
+}
+
+/** A single non-zero sample rules out startup silence for the rest of this recording. */
+internal class MicrophoneStartup {
+    private var silentMs = 0L
+    private var checking = true
+
+    fun retryAfterSilence(peak: Float, durationMs: Long): Boolean {
+        if (!checking) return false
+        if (peak > 0f) {
+            checking = false
+            return false
+        }
+        silentMs += durationMs
+        if (silentMs < 300) return false
+        checking = false
+        return true
     }
 }
 

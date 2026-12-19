@@ -20,10 +20,7 @@ right app, tone and status.
 - [ ] Drag onto "Hide 10 min": bubble disappears; Home shows "Bubble is hidden"; "Show now" brings it back.
 - [ ] Shrink when idle: shrinks after 5 s, restores on touch.
 - [ ] Airplane mode: bubble turns grey.
-- [ ] Hands-free: a round →| button sits directly under the ✓; the pill and its bars are the usual size. It is gone
-      after finishing, and in push-to-talk.
-- [ ] →| on a long rambling message: inserted shorter, no detail lost; "oh my god" comes out as "omg".
-- [ ] →| in WhatsApp (Casual) on "Saturday evening": "eve"; in an email app: "evening".
+- [ ] The hands-free pill stays at the bubble height. There is no button or reserved gap below ✓.
 
 ## Dictating
 
@@ -39,15 +36,23 @@ right app, tone and status.
 - [ ] Hold: red with moving bars; release inserts; slide away turns grey with ✕ and releasing discards.
 - [ ] Speak normally, then quietly with the phone at arm's length, then loudly close up: within a second or two the
       bars swing through most of their height each time; stay silent and they settle at the bottom.
-- [ ] Tapping the bubble while it is breathing blue shakes it and does nothing else.
+- [ ] After the microphone stops, tap the blue bubble to record again. Both texts arrive once and in order.
+- [ ] Repeat with a hold. Discard the second recording and check the first still arrives.
+- [ ] Start the second recording in another field. The earlier text must stay out of that field.
+- [ ] With automatic and manual Realtime Agent 3.7, pause mid-sentence. Check the final words and restore the previous model.
 - [ ] Speak "new line", "period", "scratch that", "number one … number two …": applied correctly.
-- [ ] With no Anthropic key: raw text inserted, amber ring (cleanup skipped).
+- [ ] With no Anthropic key, request Formal cleanup. Local formatting applies and the bubble shows an amber ring.
+- [ ] With fast cleanup enabled, try a simple Casual reply. Check History for local handling when eligible.
+- [ ] Speak a quantity, a correction, a date and a negation. Check the final meaning and units.
+- [ ] Dictate “first, read the draft, second, check spelling” after existing text. Check the list starts on a new line.
 - [ ] Mid-dictation, `adb shell am broadcast -n com.thomaswcode.dictationapp/.debug.DebugReceiver -a com.thomaswcode.dictationapp.debug.FAULT_STREAM --ei seconds 5`: the bubble turns amber and keeps recording, turns red again within a few seconds, and the whole dictation (including what was said while amber) is inserted.
 - [ ] The same with `--ei seconds 60`, finishing while amber: "Network dropped" toast, the dictation is in History as Failed with audio, and within about a minute of the outage ending its text is on the clipboard ("Saved dictation transcribed").
 - [ ] Dictate a prompt for an AI into the Claude app ("give me a list of ways to revise for an exam"): your words go in, cleaned, never a reply or a refusal.
 - [ ] Nothing said: bubble shakes, no record.
 - [ ] Dictating for over the limit (set 1 minute): stops with a toast and inserts.
-- [ ] Switch to another app mid-dictation (hands-free), focus a field there, ✓: text goes into the new field.
+- [ ] Move to an app with matching writing settings. Check delivery uses its insertion method.
+- [ ] Move to an app with a different tone. Check the clipboard warning and confirm the field is unchanged.
+- [ ] In a slow editor, check an unverified write leaves a clipboard copy without a second paste.
 - [ ] Wi-Fi off mid-dictation: "Network error" toast, Failed record with audio; Retry in History copies the text.
 - [ ] Start a Retry, leave History, and tap the bubble in a text field: it shakes (busy) until the Retry's toast.
 - [ ] Start a Retry, then delete that dictation (or Delete all history): no "Retry complete" toast, nothing copied.
@@ -56,7 +61,7 @@ right app, tone and status.
 ## Dictation for another app
 
 - [ ] Decrastination's chat mic opens the pill over the dimmed chat, already listening; the words show as heard.
-- [ ] ✓ puts the cleaned text after the chat's draft, not sent; →| puts it shortened; ✕ and Back put nothing.
+- [ ] ✓ appends the text to the unsent draft. ✕ and Back discard it. The pill has no Shorten button.
 - [ ] The bubble stays hidden throughout; History has the dictation under Decrastination.
 - [ ] Home while it records: the dictation finishes and the text is in the chat on return.
 
@@ -94,6 +99,13 @@ right app, tone and status.
       empty field: no space at the front.
 - [ ] Correct last dictation proposes changed words; adding them stars them in the dictionary. After a long
       dictation, one fix is still found; changes spread over the whole text give the "too far apart" message.
+- [ ] Try a Casual WhatsApp rule. Check “by the way” becomes “btw”. Turn acronyms off and check again.
+- [ ] Preview short words and omission of the last full stop. Check “probably tomorrow.” becomes “prob tmrw”.
+- [ ] Save a correction using **Remember corrections**. Override it in an app and then a website. Edit and remove it.
+- [ ] Export synthetic terms, corrections and rules. Verify the JSON excludes credentials, usage counts and History.
+- [ ] Import a Windows profile. Check the counts, cancel once, then confirm. Check website rules and skipped process targets.
+- [ ] Open a transcript without audio. Try **Clean again**, **Shorten** and **Copy preview**. Check the record stays unchanged.
+- [ ] Change an app rule after dictating. After a restart, check History edits use the saved rule and current global corrections.
 - [ ] Test keys lists every model of the chain.
 - [ ] Type "en, de" into Language codes: saved on Done or on leaving the screen, not letter by letter.
 - [ ] Retention 24 hours on audio removes older WAVs (check the record loses Play).

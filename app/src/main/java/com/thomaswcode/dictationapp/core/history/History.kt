@@ -38,8 +38,9 @@ data class DictationRecord(
     var llmModel: String? = null,
     var failureReason: String? = null,
     var aiEditUndone: Boolean = false,
-    /** Finished with the bubble's shorten button (Android only): a retry shortens it too. */
+    /** A retry of a concise dictation keeps its shortening instruction. */
     var shortened: Boolean = false,
+    var writingOptions: String? = null,
 ) {
     val hasAudio: Boolean get() = !audioPath.isNullOrEmpty()
 
@@ -64,6 +65,9 @@ interface HistoryRepository {
     suspend fun insert(record: DictationRecord): Long
 
     suspend fun update(record: DictationRecord)
+
+    /** Reconcile delayed billing without changing edits made since delivery. */
+    suspend fun updateCost(id: Long, cost: Double)
 
     suspend fun get(id: Long): DictationRecord?
 
@@ -94,7 +98,7 @@ interface HistoryRepository {
  * list prices (prompts under 100K tokens). Unknown models estimate as zero.
  */
 object CostEstimator {
-    private val sttPerHour = mapOf("universal-3-5-pro" to 0.45, "universal-streaming" to 0.15)
+    private val sttPerHour = mapOf("assemblyai-stt-3-7-realtime-agent" to 0.45, "universal-3-5-pro" to 0.45, "universal-streaming" to 0.15)
 
     // (input, output) USD per 1M tokens.
     private val llmPerMillion = mapOf(
@@ -105,7 +109,7 @@ object CostEstimator {
     )
 
     fun sttCost(speechModel: String, audioSeconds: Double): Double {
-        val rate = sttPerHour[speechModel.lowercase()] ?: 0.45
+        val rate = sttPerHour[speechModel.substringBefore(':').lowercase()] ?: 0.45
         return round6(rate * audioSeconds / 3600.0)
     }
 

@@ -72,24 +72,20 @@ class AccessibilityBridge(
 
     override suspend fun insert(text: String, target: ForegroundContext, method: InsertMethod): InsertionResult = withContext(main) {
         val svc = service
-        val focused = svc?.let { focusedField(it) }?.takeIf { FieldInspector.isEditableField(it) }
-
-        // No field has input focus (focus went nowhere, e.g. the app cleared it when the keyboard closed): the field
-        // the dictation started in, if it is still on screen (refresh fails for a window that is gone or covered).
-        val node = focused ?: (target.target as? AccessibilityNodeInfo)?.takeIf { it.refresh() && FieldInspector.isEditableField(it) }
-        if (node == null) {
+        val node = target.target as? AccessibilityNodeInfo
+        suspend fun copy(reason: String): InsertionResult {
             clipboard.setText(text)
-            return@withContext InsertionResult(InsertionOutcome.CopiedOnly, "No text field has focus, text copied", text)
+            return InsertionResult(InsertionOutcome.CopiedOnly, reason, text)
         }
 
-        val fromFallback = focused == null
-        if (fromFallback) logger.info("No field has input focus; using the field the dictation started in (${node.className} in ${node.packageName})")
-        if (FieldInspector.isSecret(node)) {
-            clipboard.setText(text)
-            return@withContext InsertionResult(InsertionOutcome.CopiedOnly, "Not typing into a password field, text copied", text)
+        // A previous recording can finish while the next one is already in a different field.
+        if (node == null || !target.isEditable || !stillFocused(svc, node, target)) {
+            return@withContext copy("The field lost focus, text copied")
+        }
+        if (target.isPassword || FieldInspector.isSecret(node)) {
+            return@withContext copy("Not typing into a password field, text copied")
         }
 
-        node.refresh() // past the accessibility cache: the field's text as it is now
         val key = FieldInspector.fieldKey(node)
         val reported = FieldInspector.readableText(node)
         var current = reported
@@ -116,47 +112,32 @@ class AccessibilityBridge(
             formatter.format(text, key)
         }
 
-        // Direct: splice the text in at the cursor. Verified by reading the field back; a field that ignores
-        // SET_TEXT (custom editors) is left untouched and gets a paste instead. A field that reports a placeholder
-        // as text is not spliced into: its real content is hidden (WhatsApp keeps an invisible character in its
-        // search bar), and a paste lands at its own cursor without replacing anything.
-        if (direct && current != null && !placeholder) {
-            val newText = current.substring(0, selection.first) + formatted + current.substring(selection.second)
-            if (setTextVerified(node, newText, selection.first + formatted.length, before = current)) {
-                formatter.remember(key, formatted)
-                if (unsure) {
-                    clipboard.setText(formatted.trimStart()) // for pasting by hand, so without the joining space
-                    logger.info("${node.className} in ${node.packageName} may show a placeholder; text kept, dictation added at its end and copied")
-                    return@withContext InsertionResult(InsertionOutcome.Inserted, "Added at the end of the field's text and also copied, in case that text was a placeholder", formatted, leftOnClipboard = true)
-                }
-
-                return@withContext InsertionResult(InsertionOutcome.Inserted, null, formatted)
-            }
-
-            logger.info("SET_TEXT was ignored by ${node.className} in ${node.packageName}; pasting instead")
-        }
-
         // A proven-empty stand-in with no cursor (WhatsApp's empty chat box) refuses a paste, since TextView pastes only
         // at a cursor, so the dictation becomes its text and the clipboard is left alone. This runs even when an app
         // rule says Paste, which such a field cannot take. A placeholder found only by the cursor check is pasted.
-        if (placeholder && !cursorReported && FieldInspector.supportsSetText(node) && !FieldInspector.inWebView(node) &&
-            FieldInspector.reportsTextWithoutCursor(node, reported.orEmpty()) &&
-            setTextVerified(node, formatted, formatted.length, before = reported.orEmpty())
-        ) {
-            formatter.remember(key, formatted)
-            return@withContext InsertionResult(InsertionOutcome.Inserted, null, formatted)
-        }
-
-        // A field the user has left (no input focus any more) is not pasted into: Chromium reports a paste into a
-        // blurred web field as done although nothing arrives. The text goes to the clipboard instead.
-        if (fromFallback && !node.isFocused) {
-            val copied = formatted.trimStart()
-            clipboard.setText(copied)
-            return@withContext InsertionResult(InsertionOutcome.CopiedOnly, "The field lost focus, text copied", copied)
+        val mustSet = placeholder && !cursorReported && FieldInspector.supportsSetText(node) && !FieldInspector.inWebView(node) &&
+            FieldInspector.reportsTextWithoutCursor(node, reported.orEmpty())
+        if (current != null && ((direct && !placeholder) || mustSet)) {
+            val newText = current.substring(0, selection.first) + formatted + current.substring(selection.second)
+            when (setTextVerified(node, newText, selection.first + formatted.length, before = reported.orEmpty())) {
+                WriteResult.Confirmed -> {
+                    formatter.remember(key, formatted)
+                    if (unsure) {
+                        clipboard.setText(formatted.trimStart())
+                        return@withContext InsertionResult(InsertionOutcome.Inserted, "Added at the end of the field's text and also copied, in case that text was a placeholder", formatted, leftOnClipboard = true)
+                    }
+                    return@withContext InsertionResult(InsertionOutcome.Inserted, null, formatted)
+                }
+                WriteResult.Uncertain -> return@withContext copy("Could not verify insertion. Check the field before pasting.")
+                WriteResult.Rejected -> logger.info("SET_TEXT rejected by ${node.className} in ${node.packageName}")
+            }
         }
 
         // Paste: Android does not let a background app read the clipboard, so it cannot be restored afterwards.
         clipboard.setText(formatted)
+        if (!stillFocused(svc, node, target) || FieldInspector.isSecret(node) || FieldInspector.readableText(node) != reported) {
+            return@withContext copy("The field changed, text copied")
+        }
         if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
             formatter.remember(key, formatted)
             InsertionResult(InsertionOutcome.Inserted, null, formatted)
@@ -167,17 +148,30 @@ class AccessibilityBridge(
         }
     }
 
-    /**
-     * Sets the field's text, puts the cursor at [cursor] and reads the field back: true when the text changed from
-     * [before] (a field may reformat what it is given) or reads as [newText].
-     */
-    private suspend fun setTextVerified(node: AccessibilityNodeInfo, newText: String, cursor: Int, before: String): Boolean {
+    private fun stillFocused(svc: AccessibilityService?, node: AccessibilityNodeInfo, target: ForegroundContext): Boolean {
+        if (service !== svc || (svc != null && focusedField(svc) != node)) return false
+        return node.refresh() && node.isFocused && node.windowId == target.windowId &&
+            node.packageName?.toString() == target.packageName && FieldInspector.isEditableField(node)
+    }
+
+    private enum class WriteResult { Confirmed, Rejected, Uncertain }
+
+    /** Only an explicit rejection with unchanged text may fall back to paste. A slow accepted write may still land. */
+    private suspend fun setTextVerified(node: AccessibilityNodeInfo, newText: String, cursor: Int, before: String): WriteResult {
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText) }
-        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false
-        FieldInspector.setSelection(node, cursor, cursor)
-        delay(80)
-        node.refresh()
-        return InsertionTextFormatter.directInsertApplied(before, newText, FieldInspector.readableText(node))
+        val accepted = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        for (wait in longArrayOf(0, 16, 64)) {
+            if (wait > 0) delay(wait)
+            if (!node.refresh() || !node.isFocused || FieldInspector.isSecret(node)) return WriteResult.Uncertain
+            val after = FieldInspector.readableText(node) ?: return WriteResult.Uncertain
+            if (InsertionTextFormatter.directInsertApplied(before, newText, after)) {
+                FieldInspector.setSelection(node, cursor, cursor)
+                return WriteResult.Confirmed
+            }
+            if (after != before) return WriteResult.Uncertain
+            if (!accepted) return WriteResult.Rejected
+        }
+        return WriteResult.Uncertain
     }
 
     /** The field with input focus, ignoring the keyboard's own search boxes. */

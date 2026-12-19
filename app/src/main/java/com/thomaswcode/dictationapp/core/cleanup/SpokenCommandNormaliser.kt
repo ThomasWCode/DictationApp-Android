@@ -9,16 +9,23 @@ object SpokenCommandNormaliser {
     // A private-use character cannot collide with dictated text, unlike a word marker.
     private const val SCRATCH_MARKER = "\uE000"
 
-    private val scratchThat = Regex("""(?i)\bscratch that\b[.,]?""")
-    private val newParagraph = Regex("""(?i)\s*[.,]?\s*\bnew paragraph\b[.,]?\s*""")
-    private val newLine = Regex("""(?i)\s*[.,]?\s*\b(?:new line|newline)\b[.,]?\s*""")
-    private val bulletPoint = Regex("""(?i)\s*[.,]?\s*\bbullet point\b[.,]?\s*""")
+    // A command used as a noun ("this bullet point", "a full stop") stays in the prose.
+    private const val COMMAND = """(?<!\b(?:a|an|the|this|that|each|my|your|his|her|our|their|word|phrase|say|type|called|literal|about|of|first|second|last|next|another) )"""
+
+    private val scratchThat = Regex("""(?i)${COMMAND}\bscratch that\b[.,]?""")
+    private val newParagraph = Regex("""(?i)\s*[.,]?\s*${COMMAND}\bnew paragraph\b[.,]?\s*""")
+    private val newLine = Regex("""(?i)\s*[.,]?\s*${COMMAND}\b(?:new line|newline)\b[.,]?\s*""")
+    private val bulletPoint = Regex("""(?i)\n?[ \t]*[.,:]?[ \t]*${COMMAND}\bbullet point\b[.,:]?[ \t]*(?=\S)""")
     private val punctuation = Regex(
-        """(?i)\s*\b(period|full stop|comma|question mark|exclamation mark|exclamation point|colon|semicolon|semi colon|open paren|open parenthesis|open bracket|close paren|close parenthesis|close bracket)\b[.,]?""",
+        """(?i)\s*${COMMAND}\b(period|full stop|comma|question mark|exclamation mark|exclamation point|colon|semicolon|semi colon|open paren|open parenthesis|open bracket|close paren|close parenthesis|close bracket)\b[.,]?""",
     )
     private val collapseSpacesBeforePunctuation = Regex("""\s+([.,?!:;)])""")
     private val spaceAfterNewline = Regex("""\n[ \t]+""")
     private val multiSpace = Regex("""[ \t]{2,}""")
+
+    internal fun hasCommand(text: String): Boolean =
+        scratchThat.containsMatchIn(text) || newParagraph.containsMatchIn(text) || newLine.containsMatchIn(text) ||
+            bulletPoint.containsMatchIn(text) || punctuation.containsMatchIn(text)
 
     fun normalise(text: String): String {
         if (text.isBlank()) {
@@ -29,13 +36,17 @@ object SpokenCommandNormaliser {
         s = scratchThat.replace(s) { SCRATCH_MARKER }
         s = newParagraph.replace(s) { "\n\n" }
         s = newLine.replace(s) { "\n" }
-        s = bulletPoint.replace(s) { "\n- " }
+        val bullets = bulletPoint.findAll(s).count()
+        if (bullets != 0) {
+            s = bulletPoint.replace(s) { "\n- " }.trimStart()
+            if (bullets > 1 && s.endsWith('.') && !s.endsWith("..")) s = s.dropLast(1)
+        }
         s = punctuation.replace(s) { m -> punctuationFor(m.groupValues[1]) }
-        s = ListFormatter.format(s)
+        s = ListFormatter.format(resolveScratches(s))
         s = collapseSpacesBeforePunctuation.replace(s) { m -> m.groupValues[1] }
         s = spaceAfterNewline.replace(s) { "\n" }
         s = multiSpace.replace(s) { " " }
-        s = capitaliseAfterSentenceEnd(resolveScratches(s))
+        s = capitaliseAfterSentenceEnd(s)
         return s.trim()
     }
 

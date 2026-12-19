@@ -451,6 +451,9 @@ class DictationOrchestrator(
                 logger.info("Empty recording: ${s.audioDurationMs} ms, signal above silence=${s.maxPeak >= 1e-4f}")
                 sink.discard()
                 record.audioPath = null
+                if (s.maxPeak < 1e-4f && s.audioDurationMs >= 500 && s.simulatedWavPath == null) {
+                    notifier.toast("No microphone signal", "Check microphone access and try again.", ToastKind.Warning)
+                }
                 logger.info("Nothing heard (ms since the press: ${s.timings()})")
                 finish(s, DictationTrigger.NothingHeard, "Nothing heard")
                 return

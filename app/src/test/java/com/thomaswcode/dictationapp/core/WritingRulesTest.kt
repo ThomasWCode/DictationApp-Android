@@ -87,6 +87,20 @@ class WritingRulesTest {
     @Test
     fun checksDetailsAfterAccountingForListMarkersAndContractions() {
         val bad = listOf(
+            "Send one hundred boxes." to "Send 1 box.",
+            "Send one and two boxes." to "Send 3 boxes.",
+            "Send one two boxes." to "Send 12 boxes.",
+            "Send one hundred and two hundred boxes." to "Send 102 boxes.",
+            "Send 100 and 20 boxes." to "Send 120 boxes.",
+            "Ship 0,125 kg." to "Ship 125 kg.",
+            "Ship 1,25 kg." to "Ship 125 kg.",
+            "Pay £12,345.67 today." to "Pay £1234567 today.",
+            "Use negative one hundred milligrams." to "Use 100 mg.",
+            "Use 1000 mg." to "Use 1,000 g.",
+            "Send 45 boxes, no, 54 boxes." to "Send 45 boxes.",
+            "Send 45 boxes, no, 54 boxes." to "Send 55 boxes.",
+            "Ship 45 kg, sorry, 54 kg." to "Ship 54 g.",
+            "Send 45 boxes, no, 54 boxes." to "Send 45 and 54 boxes.",
             "Please do not send the order for 45 boxes." to "Please send the order for 54 boxes.",
             "Do not ship the small box." to "Do ship the small box.",
             "We will send the boxes." to "We won't send the boxes.",
@@ -102,6 +116,22 @@ class WritingRulesTest {
         )
         for ((raw, answer) in bad) assertFalse(raw, OutputValidator.validate(raw, answer).isValid)
         val good = listOf(
+            "Send one hundred boxes." to "Send 100 boxes.",
+            "Send 1000 boxes." to "Send 1,000 boxes.",
+            "Ship one hundred and twenty-three kilograms." to "Ship 123 kg.",
+            "Pack one thousand and five boxes." to "Pack 1,005 boxes.",
+            "Send two billion three hundred million forty thousand and six boxes." to "Send 2,300,040,006 boxes.",
+            "Pay £12,345.67 today." to "Pay £12345.67 today.",
+            "Use negative one hundred milligrams." to "Use -100 mg.",
+            "Send 45 boxes, no, 54 boxes." to "Send 54 boxes.",
+            "Send forty five boxes, sorry, fifty four boxes." to "Send 54 boxes.",
+            "Send 45 kg, I mean 54 kg." to "Send 54 kg.",
+            "Use 45mg, no, 54g." to "Use 54 g.",
+            "Send 45 kilograms, make that 54." to "Send 54 kg.",
+            "Use one hundred kilograms, no, two hundred kilograms." to "Use 200 kg.",
+            "Send one and two boxes." to "Send 1 and 2 boxes.",
+            "Send one two boxes." to "Send 1 2 boxes.",
+            "Send one hundred and two hundred boxes." to "Send 100 and 200 boxes.",
             "Do not ship the small box." to "Don't ship the small box.",
             "Use forty five kilograms of flour." to "Use 45 kg of flour.",
             "Monday, no, Tuesday." to "Tuesday.",

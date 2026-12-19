@@ -19,6 +19,18 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class InputDevicesTest {
+    @Test
+    fun onlyDigitalSilenceAtStartupMayTriggerOneRestart() {
+        val silent = MicrophoneStartup()
+        repeat(5) { assertEquals(false, silent.retryAfterSilence(0f, 50)) }
+        assertEquals(true, silent.retryAfterSilence(0f, 50))
+        assertEquals(false, silent.retryAfterSilence(0f, 500))
+
+        val quiet = MicrophoneStartup()
+        assertEquals(false, quiet.retryAfterSilence(1f / 32768, 50))
+        assertEquals(false, quiet.retryAfterSilence(0f, 500))
+    }
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val audioManager = context.getSystemService(AudioManager::class.java)
 

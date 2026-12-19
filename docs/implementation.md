@@ -163,3 +163,11 @@ the phone's microphone records until the link is up, then the recording switches
 `./gradlew testDebugUnitTest` (see decisions.md for what is covered). Robolectric runs the history repository
 against Android's SQLite with FTS4, exercises the retention pass on real files, and drives the insertion routes and
 microphone selection with shadowed accessibility nodes and audio devices.
+
+### Silent microphone startup
+
+When only the built-in microphone is available, the recorder leaves that route in place.
+If its first 300 ms contain only zero samples, it restarts once during recording.
+A non-zero sample ends this check. The restart excludes muted inputs, clients silenced by
+Android and Bluetooth routing. If a recording of at least half a second ends without words
+or a usable signal, a message asks the user to check microphone access.

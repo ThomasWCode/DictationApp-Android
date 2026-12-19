@@ -4,7 +4,7 @@ Wispr Flow–style dictation for Android, ported from the [Windows DictationApp]
 Tap into any text field and a small floating bubble appears at the edge of the screen, just above the keyboard. Tap
 it or hold it and speak. AssemblyAI transcribes your words. DictationApp cleans up the text and inserts it at the cursor.
 
-## Dictation in 0.7.0
+## Dictation in 0.8.0
 
 - **The bubble**: a small circle that follows the keyboard, adjustable in size (50–160%) and idle opacity
   (20–100%). There is no full floating window on Android, only the bubble.
@@ -20,6 +20,7 @@ it or hold it and speak. AssemblyAI transcribes your words. DictationApp cleans 
   You can switch back in Settings › API & models.
 - **Writing style** uses your defaults and optional app or website rules. Simple replies can finish locally after transcription.
   Remote edits default to GPT-6 Luna Fast, then Claude Haiku 5.5. Preview local changes before saving a rule.
+  Luna streams its reply to reduce waiting time. The app checks the complete text before inserting it once.
 - **Dictionary** lets you save corrections and transfer terms, corrections and rules between Android and Windows.
   Starred terms come first. The app uses context to prioritise other matches and restore saved filenames.
   Exports are plain text. Keep the JSON file private.

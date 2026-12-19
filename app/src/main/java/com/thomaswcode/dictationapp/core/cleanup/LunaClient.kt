@@ -18,6 +18,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.BufferedSource
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -34,13 +36,13 @@ internal data class ChatResult(
 internal class LunaHttpError(val code: Int) : IOException()
 
 /** OpenAI Responses always uses its own origin, regardless of the Anthropic endpoint in Settings. */
-internal class LunaClient(private val calls: Call.Factory) {
+internal class LunaClient(private val calls: Call.Factory, private val stream: Boolean = true) {
     private fun request(key: String, path: String) = Request.Builder()
         .url("https://api.openai.com/v1/$path")
         .header("Authorization", "Bearer $key")
 
     suspend fun warmUp(key: String) {
-        send(request(key, "models/${AppSettings.DEFAULT_LLM_MODEL}").build())
+        send(request(key, "models/${AppSettings.DEFAULT_LLM_MODEL}").build()) { it.string() }
     }
 
     suspend fun complete(key: String, instructions: String, input: String, limit: Int): ChatResult {
@@ -49,12 +51,15 @@ internal class LunaClient(private val calls: Call.Factory) {
             put("service_tier", "fast")
             putJsonObject("reasoning") { put("effort", "none") }
             put("store", false)
+            put("stream", stream)
             put("instructions", instructions)
             put("input", input)
             put("max_output_tokens", limit)
         }
-        val result = send(request(key, "responses").post(body.toString().toRequestBody("application/json".toMediaType())).build())
-        val root = Json.parseToJsonElement(result).jsonObject
+        val post = request(key, "responses").post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        val root = send(post) {
+            if (stream) readCompleted(it.source()) else Json.parseToJsonElement(it.string()).jsonObject
+        }
         require(root.field("status") == "completed")
         val text = buildString {
             for (item in root.getValue("output").jsonArray) {
@@ -77,8 +82,34 @@ internal class LunaClient(private val calls: Call.Factory) {
 
     private fun JsonObject.field(name: String): String = getValue(name).jsonPrimitive.also { require(it.isString) }.content
 
-    // Read the entire body on OkHttp's thread. Cancellation must interrupt a stalled body as well as the headers.
-    private suspend fun send(request: Request): String = suspendCancellableCoroutine { cont ->
+    // Buffer one SSE event at a time. Only the final response has the full output and usage.
+    private fun readCompleted(source: BufferedSource): JsonObject {
+        val data = StringBuilder()
+        while (true) {
+            data.clear()
+            var event: String? = null
+            while (true) {
+                val line = source.readUtf8Line() ?: throw IOException()
+                when {
+                    line.isEmpty() -> break
+                    line.startsWith("event:") -> event = line.substringAfter(':').trimStart()
+                    line.startsWith("data:") -> data.appendLine(line.substringAfter(':').removePrefix(" "))
+                }
+            }
+            if (data.isEmpty() && event == null) continue
+            val payload = Json.parseToJsonElement(data.toString()).jsonObject
+            val type = payload.field("type")
+            require(event == null || event == type)
+            when (type) {
+                "response.completed" -> return payload.getValue("response").jsonObject
+                "error", "response.failed", "response.incomplete", "response.cancelled",
+                "response.refusal.delta", "response.refusal.done" -> throw IOException()
+            }
+        }
+    }
+
+    // Read on OkHttp's thread. Cancellation must interrupt a stalled body as well as the headers.
+    private suspend fun <T> send(request: Request, read: (ResponseBody) -> T): T = suspendCancellableCoroutine { cont ->
         val call = calls.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -88,7 +119,7 @@ internal class LunaClient(private val calls: Call.Factory) {
                 try {
                     val body = response.use {
                         if (!it.isSuccessful) throw LunaHttpError(it.code)
-                        it.body?.string() ?: throw IOException()
+                        read(it.body ?: throw IOException())
                     }
                     cont.resume(body)
                 } catch (e: Exception) {

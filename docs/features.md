@@ -71,6 +71,11 @@ It can include a short heading such as “Packing list”.
 Formal tone, High cleanup, spoken corrections and complex sentences normally request a remote edit.
 Transcription still sends audio to AssemblyAI.
 
+Remote cleanup uses British English spelling for English prose and keeps other languages as spoken.
+Fast replies and local fallback convert common spellings such as “favourite”, “colour” and “organise”.
+Local formatting leaves context-dependent choices such as “program” and “programme” alone.
+Saved dictionary terms and replacements take priority. The raw transcript stays unchanged.
+
 Local formatting handles spoken punctuation, “scratch that”, bullets and numbered lists.
 Try “first, prepare the draft, second, check the spelling”. Phrases like “a full stop” stay in the text.
 The formatter protects recognised links, code, quotes and dictionary terms from automatic substitutions.

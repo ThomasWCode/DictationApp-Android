@@ -59,8 +59,8 @@ object OutputValidator {
         }
 
         // Compare equivalent spellings for word overlap and list items. Keep the actual reply intact.
-        var source = BritishSpelling.apply(SpokenCommandNormaliser.normalise(rawInput))
-        var answer = BritishSpelling.apply(text)
+        var source = BritishSpelling.forComparison(SpokenCommandNormaliser.normalise(rawInput))
+        var answer = BritishSpelling.forComparison(text)
         if (concise || abbreviations) {
             source = expandShortenings(source)
             answer = expandShortenings(answer)

@@ -27,6 +27,12 @@ class TranscriptAssembler {
     /** Joined text of end_of_turn turns, plus a trailing partial if the server never closed it. */
     val finalText: String get() = join(includeOpenTurns = true)
 
+    // Never respell a mixed-language recording as English. Some models omit language codes.
+    val isEnglish: Boolean? get() = synchronized(lock) {
+        val codes = turns.values.filter { it.bestText.isNotEmpty() }.mapNotNull { it.languageCode }.filter { it.isNotBlank() }
+        if (codes.isEmpty()) null else codes.all { it.substringBefore('-').substringBefore('_').equals("en", ignoreCase = true) }
+    }
+
     /** Only turns the server explicitly closed. */
     val closedText: String get() = join(includeOpenTurns = false)
 

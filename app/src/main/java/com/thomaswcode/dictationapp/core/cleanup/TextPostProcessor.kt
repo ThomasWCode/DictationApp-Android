@@ -19,6 +19,7 @@ data class PostProcessRequest(
     val replacements: String = "",
     val forceRemote: Boolean = false,
     val ruleShortening: Boolean = false,
+    val isEnglish: Boolean? = null,
 )
 
 data class PostProcessResult(

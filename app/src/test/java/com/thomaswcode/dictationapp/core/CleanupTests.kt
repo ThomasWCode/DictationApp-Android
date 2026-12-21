@@ -251,6 +251,38 @@ class BritishSpellingTest {
     }
 
     @Test
+    fun localSpellingRespectsLanguageAndPossibleNames() {
+        assertEquals("Es un honor.", WritingRules.format("Es un honor.", request))
+        assertEquals("Das Theater.", WritingRules.format("Das Theater.", request))
+        assertEquals("The color.", WritingRules.format("The color.", request.copy(isEnglish = false)))
+        assertEquals("Colour.", WritingRules.format("Color.", request.copy(isEnglish = true)))
+        assertEquals(
+            "Ask Gray about Pearl Harbor and the colour.",
+            WritingRules.format("Ask Gray about Pearl Harbor and the color.", request),
+        )
+    }
+
+    @Test
+    fun onlyValidationEquatesContextDependentVariants() {
+        val raw = "- License\n- Color\n- Program"
+        assertTrue(OutputValidator.validate(raw, "- Licence\n- Colour\n- Programme").isValid)
+        assertTrue(OutputValidator.validate("- Tires\n- Licenses", "- Tyres\n- Licences").isValid)
+        assertEquals("License the program.", WritingRules.format("License the program.", request))
+    }
+
+    @Test
+    fun remoteSpellingKeepsSpokenCorrectionsAndRespectsExplicitOverrides() {
+        val options = request.copy(replacements = "color => hue")
+        val raw = "I like this color."
+        val reply = "I like this colour."
+        val local = WritingRules.format(raw, options)
+        assertEquals("I like this hue.", WritingRules.finish(local, reply, options, raw))
+        assertEquals(reply, WritingRules.finish(reply, reply, options, reply))
+        val specific = options.copy(replacements = "color => hue\ncolour => shade")
+        assertEquals("I like this shade.", WritingRules.finish(local, reply, specific, raw))
+    }
+
+    @Test
     fun explicitSpellingsAndLiteralsTakePriority() {
         val options = request.copy(keyterms = listOf("Color Studio"), replacements = "nickname => Favorite")
         val literals = "Color Studio, “color”, `color`, color.css, --color, myColor, https://example.com/color"

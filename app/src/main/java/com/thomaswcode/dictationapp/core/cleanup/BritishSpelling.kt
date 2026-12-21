@@ -52,13 +52,42 @@ internal object BritishSpelling {
         }
     }
 
-    fun apply(text: String): String = word.replace(text) { match ->
-        val original = match.value
-        val spelling = spellings[original.lowercase()] ?: return@replace original
-        when {
-            original.all(Char::isUpperCase) -> spelling.uppercase()
-            original.drop(1).any(Char::isUpperCase) -> original
-            else -> original.first() + spelling.drop(1)
+    // These pairs need context. Accept either spelling during validation without changing the text.
+    private val equivalents = spellings + mapOf(
+        "license" to "licence",
+        "licenses" to "licences",
+        "practice" to "practise",
+        "practices" to "practises",
+        "practiced" to "practised",
+        "practicing" to "practising",
+        "program" to "programme",
+        "programs" to "programmes",
+        "tire" to "tyre",
+        "tires" to "tyres",
+        "meter" to "metre",
+        "meters" to "metres",
+    )
+
+    fun forComparison(text: String): String = word.replace(text) { equivalents[it.value.lowercase()] ?: it.value }
+
+    // When the transcriber omits the language, require evidence of English before changing shared words.
+    private val englishContext = Regex("""\b(?:the|this|that|these|those|my|your|our|their|his|her|its|we|you|they|it|is|are|was|were|has|have|been|does|did|can|could|would|should|will|please|and|with|for|from|what|how|why|where|love|like|need|want|favorite|colors|organize|realize|traveling)\b""", RegexOption.IGNORE_CASE)
+
+    fun apply(text: String, isEnglish: Boolean?): String {
+        if (!(isEnglish ?: englishContext.containsMatchIn(text))) return text
+        return word.replace(text) { match ->
+            val original = match.value
+            val spelling = spellings[original.lowercase()] ?: return@replace original
+            if (original.all(Char::isUpperCase)) return@replace spelling.uppercase()
+
+            // Preserve mixed case and possible names such as Gray and Pearl Harbor.
+            if (original.drop(1).any(Char::isUpperCase)) return@replace original
+            if (original.first().isUpperCase()) {
+                var previous = match.range.first - 1
+                while (previous >= 0 && text[previous] in " \t") previous--
+                if (original == "Gray" || (previous >= 0 && text[previous] !in ".!?\n")) return@replace original
+            }
+            original.first() + spelling.drop(1)
         }
     }
 }

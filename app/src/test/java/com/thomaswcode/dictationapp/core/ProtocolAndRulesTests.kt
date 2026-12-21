@@ -31,6 +31,16 @@ import org.junit.Test
 
 class TranscriptAssemblerTest {
     @Test
+    fun spellingDistinguishesUnknownEnglishAndMixedTurns() {
+        val a = TranscriptAssembler()
+        assertNull(a.isEnglish)
+        a.ingest(TurnMessage(0, true, true, "Color.", languageCode = "en-US"))
+        assertEquals(true, a.isEnglish)
+        a.ingest(TurnMessage(1, true, true, "Es un honor.", languageCode = "es"))
+        assertEquals(false, a.isEnglish)
+    }
+
+    @Test
     fun aNewSegmentDropsTheOpenTurnAndNumbersItsTurnsAfterTheClosedOnes() {
         val a = TranscriptAssembler()
         a.ingest(TurnMessage(0, true, true, "Hello.", "Hello."))

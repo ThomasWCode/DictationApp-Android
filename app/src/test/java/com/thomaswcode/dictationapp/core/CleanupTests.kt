@@ -10,6 +10,7 @@ import com.thomaswcode.dictationapp.core.cleanup.PromptBuilder
 import com.thomaswcode.dictationapp.core.cleanup.PromptContext
 import com.thomaswcode.dictationapp.core.cleanup.SpokenCommandNormaliser
 import com.thomaswcode.dictationapp.core.cleanup.Tone
+import com.thomaswcode.dictationapp.core.cleanup.WritingRules
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -234,6 +235,36 @@ class PostProcessorRouterTest {
         assertEquals("Hello.\nBye", result.text)
         assertFalse(result.applied)
         assertNull(result.model)
+    }
+}
+
+class BritishSpellingTest {
+    private val request = PostProcessRequest(CleanupLevel.None, Tone.Neutral, emptyList(), "Notes", null, null)
+
+    @Test
+    fun localProseUsesBritishSpellingWithoutGuessingTheMeaning() {
+        assertEquals(
+            "Organise the favourite COLOURS by centre. I travelled and synchronised the program.",
+            WritingRules.format("organize the favorite COLORS by center. I traveled and synchronized the program.", request),
+        )
+        assertEquals("Check the meter and the prize size.", WritingRules.format("Check the meter and the prize size.", request))
+    }
+
+    @Test
+    fun explicitSpellingsAndLiteralsTakePriority() {
+        val options = request.copy(keyterms = listOf("Color Studio"), replacements = "nickname => Favorite")
+        val literals = "Color Studio, “color”, `color`, color.css, --color, myColor, https://example.com/color"
+        assertEquals("Use colour with $literals and Favorite.", WritingRules.format("Use color with $literals and nickname.", options))
+    }
+
+    @Test
+    fun validationAcceptsEquivalentSpellingsButStillChecksListItems() {
+        val raw = "- Color\n- Flavor\n- Behavior\n- Center"
+        val reply = "- Colour\n- Flavour\n- Behaviour\n- Centre"
+        val result = OutputValidator.validate(raw, reply)
+        assertTrue(result.reason, result.isValid)
+        assertEquals(reply, result.text)
+        assertEquals("missing-item", OutputValidator.validate(raw, reply.replace("Flavour", "Colour")).reason)
     }
 }
 

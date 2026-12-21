@@ -118,7 +118,7 @@ object WritingRules {
         s = TechnicalVocabulary.protect(s, terms) { protect(corrections[key(it)] ?: it) }
         s = protectedSpan.replace(s) { protect(terms[it.value.lowercase()] ?: it.value) }
         if (terms.isNotEmpty()) s = phrasePattern(terms.keys).replace(s) { protect(terms[it.value.lowercase()] ?: it.value) }
-        if (normalise) s = SpokenCommandNormaliser.normalise(s)
+        if (normalise) s = BritishSpelling.apply(SpokenCommandNormaliser.normalise(s))
         if (pairs.isNotEmpty()) s = phrasePattern(pairs.keys).replace(s) { pairs[key(it.value)] ?: it.value }
         if (request.omitPeriod && s.length > 1 && s.endsWith('.') && !keepPeriod.containsMatchIn(s)) s = s.dropLast(1)
         return restore(s)

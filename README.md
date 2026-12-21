@@ -1,6 +1,6 @@
 # DictationApp for Android
 
-Wispr Flow–style dictation for Android, ported from the [Windows DictationApp](https://github.com/ThomasWCode/DictationApp).
+Wispr Flow–style dictation for Android, ported from the [Windows DictationApp](https://github.com/werkeln/DictationApp).
 Tap into any text field and a small floating bubble appears at the edge of the screen, just above the keyboard. Tap
 it or hold it and speak. AssemblyAI transcribes your words. DictationApp cleans up the text and inserts it at the cursor.
 

@@ -467,7 +467,7 @@ class DictationOrchestrator(
             val request = WritingOptions.from(s.rule).request(
                 record, settings, keyterms, s.assembler.pauseMarkedText, record.shortened,
                 confirmed = !s.assembler.hasOpenTurn && s.connections == 1,
-            )
+            ).copy(isEnglish = s.assembler.isEnglish)
             s.mark("cleanupStart")
             val result = postProcessor.process(rawText, request)
             s.mark("cleanup")
@@ -1147,7 +1147,7 @@ class DictationOrchestrator(
 
         val request = WritingOptions.saved(record).request(
             record, settings, cleanupTerms(settings, record, transcript.text), transcript.pauseMarkedText, record.shortened,
-        )
+        ).copy(isEnglish = transcript.isEnglish)
         val result = postProcessor.process(transcript.text, request)
         reportCleanupProblem(result.configurationProblem, result.applied)
         // An automatic retry takes over the clipboard only soon after the dictation: later, the user has moved on and
@@ -1224,7 +1224,7 @@ class DictationOrchestrator(
             }
 
             val termination = transcriber.shutdown(HANDSHAKE_CAP_MS)
-            WavTranscription(assembler.finalText, bytes.get() * 1000 / (AudioFrame.SAMPLE_RATE * 2), transcriber.connectLatencyMs, termination, clock() - started, assembler.pauseMarkedText)
+            WavTranscription(assembler.finalText, bytes.get() * 1000 / (AudioFrame.SAMPLE_RATE * 2), transcriber.connectLatencyMs, termination, clock() - started, assembler.pauseMarkedText, assembler.isEnglish)
         } finally {
             capture.close()
             transcriber.abort()
@@ -1506,4 +1506,5 @@ data class WavTranscription(
     val termination: TerminationMessage?,
     val wallClockMs: Long,
     val pauseMarkedText: String? = null,
+    val isEnglish: Boolean? = null,
 )

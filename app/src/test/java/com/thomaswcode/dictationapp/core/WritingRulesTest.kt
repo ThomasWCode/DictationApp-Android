@@ -181,6 +181,10 @@ class WritingRulesTest {
             override suspend fun process(rawTranscript: String, request: PostProcessRequest) =
                 PostProcessResult(rawTranscript, true, "model", null)
         })
+        val reply = router.process("That’s my favorite color.", chat)
+        assertTrue(reply.local)
+        assertEquals("That’s my favourite colour", reply.text)
+
         for (raw in listOf("Thanks!", "Yes", "By the way, I don't know.", "See you tomorrow.", "No problem", "Is that all?")) {
             assertTrue(raw, router.process(raw, chat).local)
         }

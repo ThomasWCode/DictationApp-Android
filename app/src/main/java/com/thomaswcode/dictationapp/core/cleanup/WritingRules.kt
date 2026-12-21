@@ -12,8 +12,8 @@ object WritingRules {
     fun isAcronym(word: String): Boolean = word.lowercase() in acronyms.values
 
     // A cleaner can mistake the chosen opening for filler. Use the local result after spoken retractions.
-    internal fun finish(local: String, answer: String, request: PostProcessRequest): String {
-        val text = apply(answer, request, local = local)
+    internal fun finish(local: String, answer: String, request: PostProcessRequest, raw: String? = null): String {
+        val text = apply(answer, request, local = local, raw = raw)
         val opening = local.substringBefore(", ", "")
         if (!request.acronyms || opening !in listOf("btw", "fyi", "imo", "tbh", "omg", "ngl", "tbf") ||
             '\n' in text || opening in OutputValidator.words(text)
@@ -74,7 +74,7 @@ object WritingRules {
     fun format(text: String, request: PostProcessRequest): String = apply(text, request, normalise = true)
 
     // Never interpret the model's punctuation a second time. Both paths use the same literal, single-pass replacements.
-    internal fun apply(text: String, request: PostProcessRequest, normalise: Boolean = false, local: String? = null): String {
+    internal fun apply(text: String, request: PostProcessRequest, normalise: Boolean = false, local: String? = null, raw: String? = null): String {
         val pairs = mutableMapOf<String, String>()
         if (request.acronyms || (request.concise && !request.ruleShortening)) {
             for ((phrase, acronym) in acronyms) {
@@ -94,6 +94,17 @@ object WritingRules {
             val parts = line.split("=>", limit = 2).map { it.trim() }
             if (parts.size == 2 && parts[0].isNotEmpty() && parts[1].isNotEmpty()) {
                 corrections[key(parts[0])] = parts[1]
+            }
+        }
+
+        // The model can respell a correction source. Only add aliases for phrases actually dictated.
+        // An explicit correction for the British spelling always wins.
+        if (raw != null && corrections.isNotEmpty() && request.isEnglish != false) {
+            val prose = literalSpan.replace(raw, " ")
+            for (match in phrasePattern(corrections.keys).findAll(prose)) {
+                val source = key(match.value)
+                val replacement = corrections[source] ?: continue
+                corrections.putIfAbsent(BritishSpelling.forComparison(source), replacement)
             }
         }
 
@@ -118,7 +129,7 @@ object WritingRules {
         s = TechnicalVocabulary.protect(s, terms) { protect(corrections[key(it)] ?: it) }
         s = protectedSpan.replace(s) { protect(terms[it.value.lowercase()] ?: it.value) }
         if (terms.isNotEmpty()) s = phrasePattern(terms.keys).replace(s) { protect(terms[it.value.lowercase()] ?: it.value) }
-        if (normalise) s = SpokenCommandNormaliser.normalise(s)
+        if (normalise) s = BritishSpelling.apply(SpokenCommandNormaliser.normalise(s), request.isEnglish)
         if (pairs.isNotEmpty()) s = phrasePattern(pairs.keys).replace(s) { pairs[key(it.value)] ?: it.value }
         if (request.omitPeriod && s.length > 1 && s.endsWith('.') && !keepPeriod.containsMatchIn(s)) s = s.dropLast(1)
         return restore(s)

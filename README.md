@@ -4,7 +4,9 @@ Wispr Flow–style dictation for Android, ported from the [Windows DictationApp]
 Tap into any text field and a small floating bubble appears at the edge of the screen, just above the keyboard. Tap
 it or hold it and speak. AssemblyAI transcribes your words. DictationApp cleans up the text and inserts it at the cursor.
 
-## Dictation in 0.8.0
+## Dictation in 0.8.1
+
+- **British English** spelling applies to dictated prose. Fast replies handle common spellings locally.
 
 - **The bubble**: a small circle that follows the keyboard, adjustable in size (50–160%) and idle opacity
   (20–100%). There is no full floating window on Android, only the bubble.

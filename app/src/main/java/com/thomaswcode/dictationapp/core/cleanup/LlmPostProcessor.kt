@@ -172,7 +172,7 @@ class LlmPostProcessor(
                             validation = ValidationResult(false, validation.text, "disabled-shortening")
                         }
 
-                        val text = if (validation.isValid) WritingRules.finish(fallback, validation.text, request) else ""
+                        val text = if (validation.isValid) WritingRules.finish(fallback, validation.text, request, rawTranscript) else ""
                         if (validation.isValid && !TechnicalVocabulary.preservesReferences(fallback, text, request.keyterms)) {
                             validation = ValidationResult(false, validation.text, "changed-reference")
                         }
